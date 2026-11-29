@@ -15,13 +15,15 @@ The manifest contract, read from the manifest and nothing else:
   order); output `hidden`; `head_in` -> `head` -> `logits`.
 - programs `decode` (`seqs` sequences of one row), `head` (`seqs`
   rows of logits), and `once` programs to run after binding; optionally
-  `prefill` (`seqs` sequences of any lengths, `tokens` rows in all, split
-  by `cu_seqlens_q`). Without it the manifest only decodes, and a prompt
-  reaches the cache another way (a KV connector).
+  `prefill` (up to its declared `batch.groups` sequences of any lengths,
+  `tokens` rows in all, split by `cu_seqlens_q`). Without it the manifest
+  only decodes, and a prompt reaches the cache another way (a KV connector).
 
 A step is split into runs the programs accept: consecutive one-token rows go
 through `decode` together, consecutive longer rows through one
-`prefill`, so the step's prefill rows share every weight read.
+`prefill`, so the step's prefill rows share every weight read. Each width is
+the one the program's own `batch` declares (`kern_vllm.batch`), never the
+pool's `vars.seqs.max`.
 A pure decode step is one `decode` over vLLM's padded batch, so vLLM
 can capture it; padded rows have no slot and the null state page, which
 the kernels skip. A sequence's first chunk finds its state pages zeroed
@@ -64,6 +66,7 @@ from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.kv_cache_interface import FullAttentionSpec, MLAAttentionSpec
 
 from kern_vllm.backend import KernAttentionBackend, KernMLABackend, KernStateBackend
+from kern_vllm.batch import prefill_seqs, runs
 
 logger = init_logger(f"vllm.{__name__}")
 INPUTS = ("token_ids", "positions", "slot_mapping", "seq_lens", "cu_seqlens_q", "block_table")
@@ -181,6 +184,7 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         super().__init__()
         m = manifest()
         self.m = m
+        self.prefill_seqs = prefill_seqs(m, resolve)
         self.group = get_tp_group().cpu_group if m.get("topology") else None
         self.rt = kern.Runtime(os.environ["KERN_MANIFEST"], os.environ["KERN_KERNELS"],
                                [checkpoint(vllm_config.model_config.model, vllm_config.model_config.revision)],
@@ -205,7 +209,6 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         self.vocab = vllm_config.model_config.get_vocab_size()
         self.vocab_slice = self.b["logits"].shape[1]
         self.decode_rows = resolve(m, m["programs"]["decode"]["batch"]["groups"])
-        self.prefill_seqs = resolve(m, m["vars"]["seqs"]["max"])
         self.cache_config = vllm_config.cache_config
         self.bound = None
         self.rope_dims = vllm_config.model_config.mrope_num_dims if vllm_config.model_config.uses_mrope else 1
@@ -352,23 +355,3 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
 
 def chunks(r0: int, r1: int, size: int) -> list[tuple[int, int]]:
     return [(r, min(r + size, r1)) for r in range(r0, r1, size)]
-
-
-def runs(qlens: np.ndarray, decode_rows: int, prefill_seqs: int, tokens: int) -> list[tuple[int, int]]:
-    """Row ranges one program call each: runs of up to `decode_rows`
-    one-token rows, and runs of longer rows up to `prefill_seqs` rows and
-    `tokens` tokens."""
-    def joins(r0: int, r: int) -> bool:
-        if (qlens[r] == 1) != (qlens[r0] == 1):
-            return False
-        if qlens[r] == 1:
-            return r - r0 < decode_rows
-        return r - r0 < prefill_seqs and qlens[r0 : r + 1].sum() <= tokens
-
-    out: list[tuple[int, int]] = []
-    for r, q in enumerate(qlens):
-        if q > 0 and out and out[-1][1] == r and joins(out[-1][0], r):
-            out[-1] = (out[-1][0], r + 1)
-        elif q > 0:
-            out.append((r, r + 1))
-    return out
