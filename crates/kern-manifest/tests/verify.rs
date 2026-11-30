@@ -1303,3 +1303,31 @@ fn heads_segments_split_over_the_members_and_span_their_slots() {
     );
     check(segments(serde_json::json!([[3, 32]]))).unwrap();
 }
+
+#[test]
+fn batch_bounds_fit_declared_axis_vars() {
+    let mut v = base();
+    v["vars"]["tokens"]["axis"] = "rows".into();
+    v["vars"]["seqs"] = serde_json::json!({ "max": 4, "axis": "groups" });
+    v["buffers"]["s"] = serde_json::json!({ "dtype": "i32", "shape": ["seqs"], "kind": "input" });
+    v["ops"]["use_seqs"] = serde_json::json!({
+        "params": ["in buffer<i32>"],
+        "impl": { "launches": [{ "entry": "extern:x" }] }
+    });
+    v["programs"]["decode"]["calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({ "op": "use_seqs", "args": [{ "buf": "s" }] }));
+
+    let mut wide_groups = v.clone();
+    wide_groups["programs"]["decode"]["batch"] = serde_json::json!({ "groups": 5, "rows": 1 });
+    assert_err(wide_groups, "program `decode`: 5 groups exceed the 4 `seqs` allows");
+
+    let mut wide_rows = v.clone();
+    wide_rows["programs"]["decode"]["batch"] = serde_json::json!({ "groups": 4, "rows": 33 });
+    assert_err(wide_rows, "program `decode`: 4 sequences of 33 rows exceed the 128 rows `tokens` allows");
+
+    let mut ok = v;
+    ok["programs"]["decode"]["batch"] = serde_json::json!({ "groups": 4, "rows": 32 });
+    check(ok).unwrap();
+}

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use cudarc::cublaslt::CudaBlasLT;
 use cudarc::driver::{result as cu, sys, CudaStream};
 use kern_manifest::types::{
-    Arg, Call, Dim, Expr, FieldSrc, LaunchArg, Manifest, Op, Pack, ParamType, TensorMap, TmaDType, Var, When,
+    Arg, Call, Dim, Expr, FieldSrc, LaunchArg, Manifest, Op, Pack, ParamType, TensorMap, TmaDType, Var, VarAxis, When,
 };
 use std::os::raw::c_void;
 
@@ -41,17 +41,30 @@ pub(crate) enum CExpr {
 /// each value is inside its declared bound, and a var the program does
 /// not read is `Var::MIN`, so two calls that differ only in vars the
 /// program never reads are one `Dense` and one graph key.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Dense(Vec<u64>);
 
 impl Dense {
-    /// The caller's values for the vars `used` marks, checked against
-    /// their declared bounds; the rest at the minimum.
-    pub(crate) fn check(m: &Manifest, vars: &BTreeMap<String, u64>, used: &[bool]) -> Result<Dense> {
+    /// The caller's values for the vars `used` marks, checked against their
+    /// declared bounds (and `batch_groups` for the `axis: groups` var whenever
+    /// passed, even if no launch reads it); unused vars collapse to `Var::MIN`.
+    pub(crate) fn check(
+        m: &Manifest,
+        vars: &BTreeMap<String, u64>,
+        used: &[bool],
+        batch_groups: Option<u64>,
+    ) -> Result<Dense> {
         m.vars
             .iter()
             .zip(used)
             .map(|((var, decl), &used)| {
+                if decl.axis == Some(VarAxis::Groups) {
+                    if let (Some(limit), Some(&v)) = (batch_groups, vars.get(var)) {
+                        if v < Var::MIN || v > limit {
+                            bail!(Api, "var `{var}` = {v} outside program batch.groups [{}, {}]", Var::MIN, limit);
+                        }
+                    }
+                }
                 if !used {
                     return Ok(Var::MIN);
                 }
@@ -206,6 +219,8 @@ pub(crate) struct CompiledProgram {
     /// Per manifest var, whether any launch reads it: a run's vars must
     /// carry exactly these; the others are no part of the program.
     pub(crate) vars: Vec<bool>,
+    /// Upper bound on the manifest's `axis: groups` var (`program.batch.groups`), if any.
+    pub(crate) batch_groups: Option<u64>,
 }
 
 impl Launch {
@@ -519,7 +534,11 @@ fn compile_programs(
         let mut used = vec![false; manifest.vars.len()];
         launches.iter().for_each(|l| l.mark(&mut used));
         let lanes = calls.iter().map(|c| (c.lane as usize, c.after.iter().map(|&l| l as usize).collect())).collect();
-        programs.insert(pname.clone(), CompiledProgram { graph: p.graph, launches, call_ranges, lanes, vars: used });
+        let batch_groups = p.batch.as_ref().map(|b| b.groups);
+        programs.insert(
+            pname.clone(),
+            CompiledProgram { graph: p.graph, launches, call_ranges, lanes, vars: used, batch_groups },
+        );
     }
     Ok(programs)
 }
@@ -979,5 +998,40 @@ mod tests {
         assert_eq!((&img[8..12], &img[12..16]), (&512u32.to_le_bytes()[..], &3u32.to_le_bytes()[..]));
         assert_eq!(&img[16..24], &1536u64.to_le_bytes());
         assert_eq!(plan.image(&Dense(vec![7])).unwrap()[12], 7);
+    }
+
+    #[test]
+    fn dense_check_enforces_program_batch_groups_even_when_unused() {
+        let m = Manifest::from_json(
+            r#"{
+                "schema_version": 7, "model": "toy",
+                "vars": {
+                    "seqs": { "max": 8, "axis": "groups" },
+                    "tokens": { "max": 64, "axis": "rows" }
+                },
+                "buffers": {}, "modules": {}, "ops": {}, "programs": {}
+            }"#,
+        )
+        .unwrap();
+        let vars = |seqs: u64, tokens: u64| BTreeMap::from([("seqs".into(), seqs), ("tokens".into(), tokens)]);
+
+        // `seqs` unused (e.g. single-sequence prefill whose kernels don't read `seqs`):
+        // passing `seqs > batch_groups` must still fail, while valid values collapse to Var::MIN.
+        let used_tokens_only = [false, true];
+        let err = Dense::check(&m, &vars(4, 16), &used_tokens_only, Some(1)).unwrap_err().to_string();
+        assert!(err.contains("outside program batch.groups [1, 1]"), "{err}");
+        let err_zero = Dense::check(&m, &vars(0, 16), &used_tokens_only, Some(1)).unwrap_err().to_string();
+        assert!(err_zero.contains("outside program batch.groups [1, 1]"), "{err_zero}");
+        assert_eq!(
+            Dense::check(&m, &vars(1, 16), &used_tokens_only, Some(1)).unwrap().0,
+            Dense::check(&m, &BTreeMap::from([("tokens".into(), 16)]), &used_tokens_only, Some(1)).unwrap().0,
+        );
+        assert_eq!(Dense::check(&m, &vars(2, 16), &used_tokens_only, Some(4)).unwrap().0, [Var::MIN, 16]);
+
+        // `seqs` used: checked against program batch_groups (<= decl.max).
+        let used_both = [true, true];
+        assert_eq!(Dense::check(&m, &vars(4, 16), &used_both, Some(4)).unwrap().0, [4, 16]);
+        assert!(Dense::check(&m, &vars(5, 16), &used_both, Some(4)).is_err());
+        assert_eq!(Dense::check(&m, &vars(8, 16), &used_both, None).unwrap().0, [8, 16]);
     }
 }

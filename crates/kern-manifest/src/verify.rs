@@ -207,6 +207,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             errs.push(format!("vars {named:?} all count the `{axis}` axis; one var does"));
         }
     }
+    let axis_var = |axis: VarAxis| m.vars.iter().find(|(_, v)| v.axis == Some(axis));
     let vars_max: BTreeMap<String, u64> = m.vars.iter().map(|(k, v)| (k.clone(), v.max)).collect();
     let vars_min: BTreeMap<String, u64> = m.vars.keys().map(|k| (k.clone(), Var::MIN)).collect();
 
@@ -888,9 +889,26 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             if batch.groups == 0 {
                 errs.push(format!("program `{pname}`: batch.groups must be >= 1"));
             }
+            if let Some((gvar, decl)) = axis_var(VarAxis::Groups) {
+                if batch.groups > decl.max {
+                    errs.push(format!(
+                        "program `{pname}`: {} groups exceed the {} `{gvar}` allows",
+                        batch.groups, decl.max
+                    ));
+                }
+            }
             match &batch.rows {
                 Dim::Const(0) => errs.push(format!("program `{pname}`: batch.rows must be >= 1")),
-                Dim::Const(_) => {}
+                Dim::Const(r) => {
+                    if let Some((rvar, decl)) = axis_var(VarAxis::Rows) {
+                        if batch.groups.saturating_mul(*r) > decl.max {
+                            errs.push(format!(
+                                "program `{pname}`: {} sequences of {r} rows exceed the {} rows `{rvar}` allows",
+                                batch.groups, decl.max
+                            ));
+                        }
+                    }
+                }
                 Dim::Var(v) => {
                     if m.vars.contains_key(v) {
                         used_vars.insert(v.clone());
