@@ -69,6 +69,9 @@ jobs:
       - name: Python manifest and protocol
         run: python3 -m unittest discover -s examples/python -p test_manifest.py
 
+      - name: kern-py plugin batch widths
+        run: python3 -m unittest discover -s crates/kern-py/tests -p test_batch.py
+
       - name: C++20 manifest and protocol
         run: make -C examples/cpp test
 
