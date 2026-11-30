@@ -43,7 +43,7 @@ def prefill_seqs(m: dict, resolve) -> int:
             "prefill rows into one call of as many rows as the step has, which only the `tokens` var counts")
     groups = resolve(m, batch["groups"])
     seqs = resolve(m, (m.get("vars", {}).get("seqs") or {}).get("max"))
-    if not (isinstance(groups, int) and isinstance(seqs, int)):
+    if not (type(groups) is int and type(seqs) is int):
         raise ValueError(
             f"`{m['model']}` `prefill` batch groups {groups!r} over `vars.seqs.max` {seqs!r}: both must resolve "
             "to integers through the manifest's `constants`")
