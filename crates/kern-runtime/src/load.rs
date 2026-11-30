@@ -477,13 +477,20 @@ const STAGE_LANES: usize = 16;
 /// The page-locked staging host and file bytes go up through: a stream
 /// and two blocks per lane, made once per `load_weights` and reused by
 /// every upload in it (the derive programs upload once per call).
-pub(crate) struct Lanes(Vec<(Arc<CudaStream>, [Pinned; 2])>);
+/// Their threads run on the GPU's NUMA node, so the page cache they fill
+/// and copy out of is local: a GB300 tray's four ranks loading at once
+/// each stage ~15-22 GiB/s when it lands on either socket, ~35-40 local.
+pub(crate) struct Lanes {
+    lanes: Vec<(Arc<CudaStream>, [Pinned; 2])>,
+    cpus: Option<libc::cpu_set_t>,
+}
 
 impl Lanes {
     fn new(ctx: &Arc<CudaContext>, dev: i32) -> Result<Lanes> {
         ctx.bind_to_thread()?;
         let lane = |_| Ok((ctx.new_stream()?, [Pinned::alloc(STAGE, dev)?, Pinned::alloc(STAGE, dev)?]));
-        (0..STAGE_LANES).map(lane).collect::<Result<_>>().map(Lanes)
+        let lanes = (0..STAGE_LANES).map(lane).collect::<Result<_>>()?;
+        Ok(Lanes { lanes, cpus: crate::device::local_cpus(dev) })
     }
 }
 
@@ -548,6 +555,9 @@ fn upload(ctx: &Arc<CudaContext>, lanes: &Lanes, copies: &[(u64, &weights::Copy)
     let next = AtomicUsize::new(0);
     let lane = |(stream, blocks): &(Arc<CudaStream>, [Pinned; 2])| -> Result<()> {
         ctx.bind_to_thread()?;
+        if let Some(cpus) = &lanes.cpus {
+            crate::device::pin_thread(cpus);
+        }
         let mut landed: [Option<sys::CUevent>; 2] = [None, None];
         let mut i = 0;
         let mut run = || -> Result<()> {
@@ -584,7 +594,7 @@ fn upload(ctx: &Arc<CudaContext>, lanes: &Lanes, copies: &[(u64, &weights::Copy)
         r
     };
     std::thread::scope(|s| {
-        let running: Vec<_> = lanes.0.iter().map(|l| s.spawn(move || lane(l))).collect();
+        let running: Vec<_> = lanes.lanes.iter().map(|l| s.spawn(move || lane(l))).collect();
         running.into_iter().try_for_each(|h| h.join().expect("an upload lane panicked"))
     })?;
     Ok(copies.iter().map(|(_, c)| c.width * c.rows).sum())
