@@ -28,19 +28,11 @@ except ModuleNotFoundError:
 TOKENS = 4096
 
 
-def resolve(m: dict, dim):
-    """`kern.host.resolve`'s one line: `batch` takes it as an argument, so it
-    can be driven here without torch, and a name the constants do not map
-    comes back unchanged, as it does in the plugin."""
-    return m.get("constants", {}).get(dim, dim) if isinstance(dim, str) else dim
-
-
 def hosted(*edits) -> dict:
-    """A manifest holding 8 sequence slots whose `prefill` declares 1."""
+    """A resolved manifest holding 8 sequence slots whose `prefill` declares 1."""
     m = {
         "schema_version": 7,
         "model": "batch-test",
-        "constants": {},
         "vars": {"tokens": {"max": TOKENS, "axis": "rows"}, "seqs": {"max": 8, "axis": "groups"}},
         "programs": {
             "prefill": {"batch": {"groups": 1, "rows": "tokens"}, "calls": []},
@@ -59,45 +51,40 @@ def hosted(*edits) -> dict:
 class PrefillWidthTest(unittest.TestCase):
     def test_the_program_batch_is_the_width_not_the_pool(self):
         wider = hosted((("programs", "prefill", "batch"), {"groups": 4, "rows": "tokens"}))
-        self.assertEqual((prefill_seqs(hosted(), resolve), prefill_seqs(wider, resolve)), (1, 4))
-
-    def test_wire_constants_resolve(self):
-        m = hosted((("programs", "prefill", "batch"), {"groups": "prefill_groups", "rows": "tokens"}),
-                   (("vars", "seqs", "max"), "seq_slots"))
-        m["constants"] = {"prefill_groups": 4, "seq_slots": 8}
-        self.assertEqual(prefill_seqs(m, resolve), 4)
+        self.assertEqual((prefill_seqs(hosted()), prefill_seqs(wider)), (1, 4))
 
     def test_a_manifest_without_prefill_decodes_only(self):
         m = hosted()
         del m["programs"]["prefill"]
-        self.assertEqual(prefill_seqs(m, resolve), 0)
+        self.assertEqual(prefill_seqs(m), 0)
 
     def test_rows_other_than_tokens_is_refused(self):
         m = hosted((("programs", "prefill", "batch"), {"groups": 1, "rows": 1}))
         with self.assertRaisesRegex(ValueError, "rows"):
-            prefill_seqs(m, resolve)
+            prefill_seqs(m)
 
     def test_groups_outside_the_slots_is_refused(self):
         for groups in (0, 9):
             m = hosted((("programs", "prefill", "batch"), {"groups": groups, "rows": "tokens"}))
             with self.subTest(groups=groups), self.assertRaisesRegex(ValueError, "groups"):
-                prefill_seqs(m, resolve)
+                prefill_seqs(m)
 
     def test_prefill_without_a_batch_is_refused(self):
         m = hosted((("programs", "prefill"), {"calls": []}))
         with self.assertRaisesRegex(ValueError, "batch"):
-            prefill_seqs(m, resolve)
+            prefill_seqs(m)
 
-    def test_a_constant_that_does_not_resolve_is_refused(self):
-        m = hosted((("programs", "prefill", "batch"), {"groups": "prefill_groups", "rows": "tokens"}))
-        with self.assertRaisesRegex(ValueError, "constants"):
-            prefill_seqs(m, resolve)
+    def test_non_integer_groups_are_refused(self):
+        for groups in ("prefill_groups", True):
+            m = hosted((("programs", "prefill", "batch"), {"groups": groups, "rows": "tokens"}))
+            with self.subTest(groups=groups), self.assertRaisesRegex(ValueError, "integers"):
+                prefill_seqs(m)
 
 
 class RunsTest(unittest.TestCase):
     def test_prefill_splits_at_the_declared_width(self):
-        one = prefill_seqs(hosted(), resolve)
-        four = prefill_seqs(hosted((("programs", "prefill", "batch"), {"groups": 4, "rows": "tokens"})), resolve)
+        one = prefill_seqs(hosted())
+        four = prefill_seqs(hosted((("programs", "prefill", "batch"), {"groups": 4, "rows": "tokens"})))
         self.assertEqual((runs([4, 4, 4, 4], 8, one, TOKENS), runs([4, 4, 4, 4], 8, four, TOKENS)),
                          ([(0, 1), (1, 2), (2, 3), (3, 4)], [(0, 4)]))
 

@@ -104,7 +104,7 @@ def rank(r: int, root: str, out) -> None:
     dist.init_process_group("gloo", init_method=f"file://{root}/store", rank=r, world_size=WORLD)
     try:
         path = f"{root}/m.json"
-        m = json.load(open(path))
+        m = kern.load_manifest(path)
         rt = kern.Runtime(path, root, [], r, group.topology(m, dist.group.WORLD))
         group.connect(rt, m, dist.group.WORLD)
         group.start(rt, m, dist.group.WORLD)
