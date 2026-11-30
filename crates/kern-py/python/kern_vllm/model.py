@@ -43,7 +43,6 @@ page, `linear_attention_state_copy_func`), so the programs see one page per
 sequence, as without caching.
 """
 import functools
-import json
 import os
 import re
 
@@ -53,7 +52,7 @@ from torch import nn
 
 import kern
 from kern import group
-from kern.host import DTYPES, checkpoint, host_region, region, resolve
+from kern.host import DTYPES, checkpoint, host_region, region
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.distributed import get_tp_group, tensor_model_parallel_all_gather
 from vllm.forward_context import get_forward_context
@@ -74,7 +73,7 @@ INPUTS = ("token_ids", "positions", "slot_mapping", "seq_lens", "cu_seqlens_q", 
 
 @functools.cache
 def manifest() -> dict:
-    return json.load(open(os.environ["KERN_MANIFEST"]))
+    return kern.load_manifest(os.environ["KERN_MANIFEST"])
 
 
 def host_states(m: dict) -> list[tuple[str, int, dict]]:
@@ -184,7 +183,7 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         super().__init__()
         m = manifest()
         self.m = m
-        self.prefill_seqs = prefill_seqs(m, resolve)
+        self.prefill_seqs = prefill_seqs(m)
         self.group = get_tp_group().cpu_group if m.get("topology") else None
         self.rt = kern.Runtime(os.environ["KERN_MANIFEST"], os.environ["KERN_KERNELS"],
                                [checkpoint(vllm_config.model_config.model, vllm_config.model_config.revision)],
@@ -208,7 +207,7 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         self.out = torch.zeros(tokens, width, dtype=torch.bfloat16, device="cuda")
         self.vocab = vllm_config.model_config.get_vocab_size()
         self.vocab_slice = self.b["logits"].shape[1]
-        self.decode_rows = resolve(m, m["programs"]["decode"]["batch"]["groups"])
+        self.decode_rows = m["programs"]["decode"]["batch"]["groups"]
         self.cache_config = vllm_config.cache_config
         self.bound = None
         self.rope_dims = vllm_config.model_config.mrope_num_dims if vllm_config.model_config.uses_mrope else 1
