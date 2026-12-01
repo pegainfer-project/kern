@@ -34,10 +34,10 @@ pub struct TestOpts {
     /// Candidate manifest B
     #[arg(long)]
     pub manifest: Option<PathBuf>,
-    /// Directory of cubins for both manifests; steps resolve by their pinned
-    /// sha256, so one dir holds every version (file names are labels)
+    /// Directories of cubins for both manifests (repeatable); steps resolve
+    /// by their pinned sha256 across all of them (file names are labels)
     #[arg(long)]
-    kernels: Option<PathBuf>,
+    kernels: Vec<PathBuf>,
     /// Checkpoint directories or .safetensors files, tensors bound by name
     /// across all of them
     #[arg(long)]

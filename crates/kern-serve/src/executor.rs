@@ -113,7 +113,7 @@ fn topology(m: &Verified, groups: Groups, q: usize) -> Option<Topology> {
 fn load(m: &Verified, weights: &Weights, groups: Groups, q: usize, o: &Load) -> Result<Runtime> {
     let t0 = Instant::now();
     let topo = topology(m, groups, q);
-    let mut rt = Runtime::load(m, o.kernels.as_deref(), o.gpu, Some(o.capacity), topo.as_ref())
+    let mut rt = Runtime::load(m, o.kernels.as_slice(), o.gpu, Some(o.capacity), topo.as_ref())
         .with_context(|| format!("rank {q} on gpu {}", o.gpu))?;
     rt.set_eager(o.eager);
     weights.bind(&mut rt).with_context(|| format!("rank {q}: binding weights"))?;

@@ -160,7 +160,8 @@ pub fn run(args: Vec<String>) -> Res<()> {
         return be_group(shape, &cases, gpu, &dir);
     }
     let src_tokens = cases.iter().map(|c| c.len).max().unwrap_or(0) + UNIT;
-    let mut a = Runtime::load(&manifest(shape, src_tokens)?, None, gpu, Some(cap(src_tokens)), None)?;
+    let mut a =
+        Runtime::load(&manifest(shape, src_tokens)?, &[] as &[&std::path::Path], gpu, Some(cap(src_tokens)), None)?;
     let mut group = if let Some(dir) = source {
         Group::There { dir, child: None }
     } else if cross {
@@ -198,7 +199,9 @@ fn members(s: Shape, cases: &[Case], gpu: usize) -> Res<Vec<Runtime>> {
     let w = cases.iter().map(|c| c.w).max().unwrap_or(1);
     let share = cases.iter().map(|c| c.len.div_ceil(c.w)).max().unwrap_or(0) + UNIT;
     let m = manifest(s, share)?;
-    Ok((0..w).map(|_| Runtime::load(&m, None, gpu, Some(cap(share)), None)).collect::<Result<_, _>>()?)
+    Ok((0..w)
+        .map(|_| Runtime::load(&m, &[] as &[&std::path::Path], gpu, Some(cap(share)), None))
+        .collect::<Result<_, _>>()?)
 }
 
 /// A member's lease for a case, and the bytes past its share in its last

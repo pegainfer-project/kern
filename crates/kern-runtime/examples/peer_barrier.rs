@@ -91,7 +91,7 @@ fn main() {
                 let topo = Topology::one("ep", rank as u64, n as u64);
                 let mut rt = Runtime::load(
                     &verified,
-                    Some(&kernels),
+                    &[&kernels],
                     gpu,
                     Some(kern_runtime::Capacity { tokens: Some(1), slots: 1, landings: 0 }),
                     Some(&topo),

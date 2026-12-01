@@ -44,7 +44,7 @@ pub fn run(m: Verified, weights: &Weights, o: Stage) -> Result<()> {
     let last = cut.stage + 1 == cut.stages;
     let t0 = Instant::now();
     let capacity = Capacity { tokens: o.capacity, slots: o.slots, landings: LANDINGS as usize };
-    let mut rt = Runtime::load(&m, o.kernels.as_deref(), o.gpu, Some(capacity), None)?;
+    let mut rt = Runtime::load(&m, o.kernels.as_slice(), o.gpu, Some(capacity), None)?;
     rt.set_eager(o.eager);
     weights.bind(&mut rt)?;
     let p = Protocol::check_unsampled(&rt.manifest)?;
