@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use kern_manifest::types::{Arg, BufferKind, Call, Dim, Dir, Manifest, Op, ParamType};
+use kern_manifest::types::{Arg, BufferKind, Call, Dim, Dir, Launch, Manifest, Op, ParamType};
 use serde::Serialize;
 use serde_json::json;
 
@@ -29,6 +29,18 @@ impl Span {
     }
 }
 
+/// Whether two ops have the same implementation: identical `impl` JSON and
+/// identical pinned module `sha256` (case-insensitive) for every kernel launch.
+fn same_impl(ma: &Manifest, x: &Op, mb: &Manifest, y: &Op) -> bool {
+    if json!(x.imp) != json!(y.imp) {
+        return false;
+    }
+    let sha = |m: &Manifest, l: &Launch| {
+        l.module().and_then(|name| m.modules.get(name)).map(|md| md.sha256.to_ascii_lowercase())
+    };
+    x.imp.launches.iter().zip(&y.imp.launches).all(|(a, b)| sha(ma, a) == sha(mb, b))
+}
+
 /// Which ops differ and how.
 pub fn op_changes(ma: &Manifest, mb: &Manifest) -> BTreeMap<String, &'static str> {
     let names: BTreeSet<&String> = ma.ops.keys().chain(mb.ops.keys()).collect();
@@ -39,7 +51,7 @@ pub fn op_changes(ma: &Manifest, mb: &Manifest) -> BTreeMap<String, &'static str
                 (Some(_), None) => "removed",
                 (None, Some(_)) => "added",
                 (Some(x), Some(y)) if json!(x.params) != json!(y.params) => "interface",
-                (Some(x), Some(y)) if json!(x.imp) != json!(y.imp) => "impl",
+                (Some(x), Some(y)) if !same_impl(ma, x, mb, y) => "impl",
                 _ => return None,
             };
             Some((n.clone(), kind))
