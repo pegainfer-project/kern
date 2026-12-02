@@ -2109,7 +2109,7 @@
     },
     "TensorMap": {
       "additionalProperties": false,
-      "description": "A tiled TMA descriptor (`cuTensorMapEncodeTiled`) over the buffer bound to interface param `param`, e.g. `{\"param\": 5, \"dtype\": \"u8\", \"dims\": [3584, 1024], \"strides\": [3584], \"box\": [128, 96], \"swizzle\": 128}`.\n\n`dims` are in elements, innermost first; `strides` are the byte strides of\n`dims[1..]`; `box` is the smem tile in elements. Element strides are 1.\nThe outermost dim may be 0: the descriptor then spans as many of that dim\nas the bound buffer holds past the call's offset (a paged cache whose\npage count is the runtime's, not the manifest's).",
+      "description": "A tiled TMA descriptor (`cuTensorMapEncodeTiled`) over the buffer bound to interface param `param`, or over the op scratch `scratch` (exactly one), e.g. `{\"param\": 5, \"dtype\": \"u8\", \"dims\": [3584, 1024], \"strides\": [3584], \"box\": [128, 96], \"swizzle\": 128}`.\n\n`dims` are in elements, innermost first; `strides` are the byte strides of\n`dims[1..]`; `box` is the smem tile in elements. Element strides are 1.\nThe outermost dim may be 0: the descriptor then spans as many of that dim\nas the bound buffer holds past the call's offset (a paged cache whose\npage count is the runtime's, not the manifest's).",
       "properties": {
         "box": {
           "description": "Box (smem tile) extent per dimension in elements, each 1..=256.",
@@ -2177,7 +2177,10 @@
               "description": "The interface buffer param the descriptor addresses (the call's offset is honoured).",
               "format": "uint",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             {
               "description": "Name of a numeric constant declared in constants.",
@@ -2186,6 +2189,13 @@
             }
           ],
           "description": "The interface buffer param the descriptor addresses (the call's offset is honoured)."
+        },
+        "scratch": {
+          "description": "The op scratch the descriptor addresses (sized at var upper bounds).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "strides": {
           "description": "Byte stride of each dimension after the first (`dims.len() - 1` entries, multiples of 16).",
@@ -2227,7 +2237,6 @@
         }
       },
       "required": [
-        "param",
         "dtype",
         "dims",
         "box"

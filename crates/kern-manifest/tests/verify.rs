@@ -1331,3 +1331,36 @@ fn batch_bounds_fit_declared_axis_vars() {
     ok["programs"]["decode"]["batch"] = serde_json::json!({ "groups": 4, "rows": 32 });
     check(ok).unwrap();
 }
+
+fn tensormap_scratch_base() -> serde_json::Value {
+    let mut v = tensormap_base();
+    let op = &mut v["ops"]["tm"]["impl"];
+    op["scratch"] = serde_json::json!({ "tmp": { "dtype": "u8", "shape": [512] } });
+    op["launches"][0]["params"][1] = "bytes<256>".into();
+    let pack = &mut op["launches"][0]["args"][1]["pack"];
+    pack["size"] = 256.into();
+    pack["fields"].as_array_mut().unwrap().push(serde_json::json!(
+        { "at": 128, "tensormap": { "scratch": "tmp", "dtype": "u8", "dims": [128, 4],
+                                    "strides": [128], "box": [128, 4], "swizzle": 128 } }));
+    v
+}
+
+#[test]
+fn tensormap_over_scratch() {
+    check(tensormap_scratch_base()).unwrap();
+    fn tm(v: &mut serde_json::Value) -> &mut serde_json::Value {
+        &mut v["ops"]["tm"]["impl"]["launches"][0]["args"][1]["pack"]["fields"][1]["tensormap"]
+    }
+    let mut v = tensormap_scratch_base();
+    tm(&mut v)["dims"] = serde_json::json!([128, 5]);
+    assert_err(v, "field #1: tensormap addresses 640 bytes but scratch `tmp` has 512 bytes at var upper bounds");
+    let mut v = tensormap_scratch_base();
+    tm(&mut v)["scratch"] = "nope".into();
+    assert_err(v, "field #1: unknown scratch `nope`");
+    let mut v = tensormap_scratch_base();
+    tm(&mut v)["param"] = 1.into();
+    assert_err(v, "field #1: a tensormap names exactly one of `param` and `scratch`");
+    let mut v = tensormap_scratch_base();
+    tm(&mut v).as_object_mut().unwrap().remove("scratch");
+    assert_err(v, "field #1: a tensormap names exactly one of `param` and `scratch`");
+}

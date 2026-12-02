@@ -1305,7 +1305,7 @@ impl Pack {
     }
 }
 
-/// A tiled TMA descriptor (`cuTensorMapEncodeTiled`) over the buffer bound to interface param `param`, e.g. `{"param": 5, "dtype": "u8", "dims": [3584, 1024], "strides": [3584], "box": [128, 96], "swizzle": 128}`.
+/// A tiled TMA descriptor (`cuTensorMapEncodeTiled`) over the buffer bound to interface param `param`, or over the op scratch `scratch` (exactly one), e.g. `{"param": 5, "dtype": "u8", "dims": [3584, 1024], "strides": [3584], "box": [128, 96], "swizzle": 128}`.
 ///
 /// `dims` are in elements, innermost first; `strides` are the byte strides of
 /// `dims[1..]`; `box` is the smem tile in elements. Element strides are 1.
@@ -1316,7 +1316,11 @@ impl Pack {
 #[serde(deny_unknown_fields)]
 pub struct TensorMap {
     /// The interface buffer param the descriptor addresses (the call's offset is honoured).
-    pub param: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<usize>,
+    /// The op scratch the descriptor addresses (sized at var upper bounds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
     /// Element type as TMA sees it; `u4` is 16 packed nibbles per 8 bytes (`CU_TENSOR_MAP_DATA_TYPE_16U4_ALIGN16B`).
     pub dtype: TmaDType,
     /// Global extent per dimension in elements, innermost first (1 to 5 dims); the outermost may be 0 (span the buffer).
@@ -1383,11 +1387,30 @@ impl TmaDType {
     }
 }
 
+/// What a tensormap addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TmaBase<'a> {
+    Param(usize),
+    Scratch(&'a str),
+}
+
 impl TensorMap {
+    /// The descriptor's base, `None` unless exactly one of `param` / `scratch` is set.
+    pub fn base(&self) -> Option<TmaBase<'_>> {
+        match (self.param, self.scratch.as_deref()) {
+            (Some(p), None) => Some(TmaBase::Param(p)),
+            (None, Some(s)) => Some(TmaBase::Scratch(s)),
+            _ => None,
+        }
+    }
+
     /// Structural checks that need no buffer: rank, box limits, stride and
     /// swizzle alignment. Returns every violation.
     pub(crate) fn check(&self) -> Vec<String> {
         let mut errs = Vec::new();
+        if self.base().is_none() {
+            errs.push("a tensormap names exactly one of `param` and `scratch`".into());
+        }
         let n = self.dims.len();
         if !(1..=5).contains(&n) {
             errs.push(format!("dims has {n} entries, expected 1 to 5"));

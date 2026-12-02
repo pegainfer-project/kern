@@ -529,16 +529,21 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             }
         }
 
-        for (sname, s) in &imp.scratch {
-            shaped_size(
-                &format!("op `{oname}` scratch `{sname}`"),
-                s.dtype,
-                &s.shape,
-                &vars_max,
-                &mut used_vars,
-                &mut errs,
-            );
-        }
+        let scratch_sizes: BTreeMap<&str, u64> = imp
+            .scratch
+            .iter()
+            .filter_map(|(sname, s)| {
+                shaped_size(
+                    &format!("op `{oname}` scratch `{sname}`"),
+                    s.dtype,
+                    &s.shape,
+                    &vars_max,
+                    &mut used_vars,
+                    &mut errs,
+                )
+                .map(|sz| (sname.as_str(), sz))
+            })
+            .collect();
 
         if imp.launches.is_empty() {
             errs.push(format!("op `{oname}`: implementation has no launches"));
@@ -782,7 +787,43 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                     group_ctx(rank, &mut errs, &mut used_groups, &fctx);
                                 }
                                 FieldSrc::TensorMap { tensormap: t } => {
-                                    let i = t.param;
+                                    for e in t.check() {
+                                        errs.push(format!("{fctx}: {e}"));
+                                    }
+                                    let fp = match (t.wrap, t.footprint()) {
+                                        (true, Some(_)) => {
+                                            errs.push(format!(
+                                                "{fctx}: `wrap` on a tensormap whose strides do not overflow"
+                                            ));
+                                            None
+                                        }
+                                        (true, None) => None,
+                                        (false, Some(fp)) => Some(fp),
+                                        (false, None) => {
+                                            errs.push(format!("{fctx}: the tensormap's strides overflow (declare `wrap` if that is the kernel's trick)"));
+                                            None
+                                        }
+                                    };
+                                    let i = match t.base() {
+                                        Some(TmaBase::Param(i)) => i,
+                                        Some(TmaBase::Scratch(name)) => {
+                                            let Some((scratch, _)) = imp.scratch.get_key_value(name) else {
+                                                errs.push(format!("{fctx}: unknown scratch `{name}`"));
+                                                continue;
+                                            };
+                                            scratch_used.insert(scratch.as_str());
+                                            scratch_written.insert(scratch.as_str());
+                                            if let (Some(fp), Some(&sz)) = (fp, scratch_sizes.get(scratch.as_str())) {
+                                                if fp > sz {
+                                                    errs.push(format!(
+                                                        "{fctx}: tensormap addresses {fp} bytes but scratch `{scratch}` has {sz} bytes at var upper bounds"
+                                                    ));
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        None => continue,
+                                    };
                                     let Some(iface) = op.params.get(i) else {
                                         errs.push(format!(
                                             "{fctx}: interface param #{i} out of range ({} interface params)",
@@ -796,9 +837,6 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                         ));
                                         continue;
                                     };
-                                    for e in t.check() {
-                                        errs.push(format!("{fctx}: {e}"));
-                                    }
                                     // The descriptor reads or writes per the
                                     // interface direction; the kernel is
                                     // trusted not to store through an `in`
@@ -806,16 +844,8 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                     if matches!(dir, Dir::Out | Dir::InOut) {
                                         iface_written[i] = true;
                                     }
-                                    if t.wrap {
-                                        if t.footprint().is_some() {
-                                            errs.push(format!(
-                                                "{fctx}: `wrap` on a tensormap whose strides do not overflow"
-                                            ));
-                                        }
-                                    } else if let Some(fp) = t.footprint() {
+                                    if let Some(fp) = fp {
                                         op_tensormaps.entry(oname.as_str()).or_default().push((i, fp, fctx.clone()));
-                                    } else {
-                                        errs.push(format!("{fctx}: the tensormap's strides overflow (declare `wrap` if that is the kernel's trick)"));
                                     }
                                 }
                                 FieldSrc::I32 { .. }
