@@ -6,17 +6,18 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use kern_manifest::Verified;
 use kern_run::dump::artifact::{Artifact, Writer};
 use kern_run::dump::capture::record;
 use kern_run::dump::plan::{Phase, Plan, Selection};
 use kern_runtime::{Capacity, Runtime};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+
+#[path = "support/cuda.rs"]
+mod cuda;
 
 const SOURCE: &str = r#"
 extern "C" __global__ void dump_prefix(
@@ -74,24 +75,14 @@ struct Fixture {
     temp: Temp,
     manifest: String,
     verified: Verified,
+    gpu: usize,
 }
 
 impl Fixture {
     fn new() -> Result<Self> {
         let temp = Temp::new()?;
-        let source = temp.0.join("fixture.cu");
-        let cubin = temp.0.join("fixture.cubin");
-        fs::write(&source, SOURCE)?;
-        let cuda = PathBuf::from(std::env::var_os("CUDA_PATH").unwrap_or_else(|| "/usr/local/cuda-13.2".into()));
-        let compiled = Command::new(cuda.join("bin/nvcc"))
-            .args(["-cubin", "-arch=sm_86", "-O2"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&cubin)
-            .output()
-            .context("compiling CUDA dump fixture with nvcc")?;
-        ensure!(compiled.status.success(), "nvcc failed: {}", String::from_utf8_lossy(&compiled.stderr));
-        let sha = hex::encode(Sha256::digest(fs::read(&cubin)?));
+        let gpu = cuda::gpu()?;
+        let sha = cuda::cubin(gpu, &temp.0, SOURCE)?;
         let launch = |entry: &str| json!({"module":"fixture", "entry":entry, "grid":[1,1,1], "block":[1,1,1]});
         let manifest = json!({
             "schema_version":7, "model":"dump-capture-fixture",
@@ -134,15 +125,14 @@ impl Fixture {
         .to_string();
         let verified = Verified::from_json(&manifest)?;
         fs::write(temp.0.join("manifest.json"), &manifest)?;
-        Ok(Self { temp, manifest, verified })
+        Ok(Self { temp, manifest, verified, gpu })
     }
 
     fn runtime(&self) -> Result<Runtime> {
-        let gpu = std::env::var("KERN_TEST_GPU").ok().map(|g| g.parse()).transpose()?.unwrap_or(0);
         let mut rt = Runtime::load(
             &self.verified,
             Some(&self.temp.0),
-            gpu,
+            self.gpu,
             Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }),
             None,
         )?;
