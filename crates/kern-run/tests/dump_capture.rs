@@ -266,3 +266,6 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
     }
     Ok(())
 }
+
+#[path = "support/forwards.rs"]
+mod forwards;

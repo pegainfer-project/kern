@@ -23,6 +23,9 @@ pub struct DumpOpts {
     /// The protocol forward whose real invocation is observed
     #[arg(long)]
     program: String,
+    /// Number of supplied tokens consumed by a host-sampled chunk forward before fixed-row steps
+    #[arg(long)]
+    prefill_tokens: Option<usize>,
     /// Zero-based execution of the selected program, independent of token count
     #[arg(long, default_value_t = 0)]
     invocation: u64,
@@ -90,41 +93,25 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
             o.out.display()
         );
     }
-    let opts = o.run.resolve_dump(cfg, target, &selection.program)?;
-    let mut checked = None;
-    let mut ready = run::prepare(opts, |manifest, _| {
-        checked = Some(Plan::check(manifest, selection)?);
-        Ok(())
-    })?;
-    let plan = checked.context("dump selection was not checked")?;
+    let opts = o.run.resolve_dump(cfg, target, &selection.program, o.prefill_tokens)?;
+    let (mut ready, plan) = run::prepare(opts, |manifest, _| Plan::check(manifest, selection))?;
     let mut writer = Writer::create(&o.out, &ready.manifest_json, o.max_bytes)?;
-    let protocol = ready.caller.protocol.clone();
     let mut observation = None;
     let mut emitted = Vec::new();
-    ready.drive(|rt, forward, vars, invocation, position| {
+    ready.drive(|caller, forward, vars, invocation| {
+        let rt = &mut caller.rt;
         let selected = forward.name == plan.selection.program && invocation == plan.selection.invocation;
         if selected {
-            observation = Some(capture::record(rt, &plan, vars, position, &ranges, &mut writer)?);
+            observation = Some(capture::record(rt, &plan, vars, caller.pos, &ranges, &mut writer)?);
         } else {
             rt.issue(&forward.name, vars)?;
             rt.synchronize()?;
         }
-        if let Some(index) = forward.emits {
-            let fill = &protocol.fills[index];
-            let tokens = fill.decode(&rt.read_output(&fill.name)?);
-            let count = match forward.count {
-                Some(index) => {
-                    let count = &protocol.fills[index];
-                    let values = count.decode(&rt.read_output(&count.name)?);
-                    let n = *values.first().context("count output is empty")?;
-                    ensure!(n >= 1 && n as usize <= tokens.len(), "invalid emitted token count {n}");
-                    n as usize
-                }
-                None => 1,
-            };
-            emitted.push(json!({"program":forward.name,"invocation":invocation,"tokens":&tokens[..count]}));
+        let tokens = caller.emitted(forward)?;
+        if !tokens.is_empty() {
+            emitted.push(json!({"program":forward.name,"invocation":invocation,"tokens":tokens}));
         }
-        Ok(if selected { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+        Ok(if selected { ControlFlow::Break(()) } else { ControlFlow::Continue(tokens) })
     })?;
     let observation = observation.with_context(|| {
         format!(
@@ -135,6 +122,7 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
     let metadata = json!({
         "kern_version":crate::VERSION.as_str(),
         "prompt_ids":ready.prompt_ids,
+        "prefill_tokens":ready.prefill,
         "sampling":ready.sampling,
         "capacity":ready.caller.rt.capacity(),
         "sequence_slots":ready.caller.rt.seq_slots(),

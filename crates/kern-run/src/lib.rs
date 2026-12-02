@@ -440,8 +440,12 @@ impl Caller {
     /// runs what the manifest runs once. A table has a row per sequence
     /// the manifest allows; this caller is sequence 0, but every row must
     /// hold valid page ids, so its lease fills them all.
-    fn new(mut rt: Runtime) -> Result<Caller> {
+    fn new(rt: Runtime) -> Result<Caller> {
         let protocol = Protocol::check(&rt.manifest)?;
+        Self::with_protocol(rt, protocol)
+    }
+
+    fn with_protocol(mut rt: Runtime, protocol: Protocol) -> Result<Caller> {
         let lease = rt.lease(rt.max_seq_tokens().min(rt.capacity() as usize))?;
         let one = std::slice::from_ref(&lease);
         for t in &protocol.page_tables {

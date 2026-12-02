@@ -101,8 +101,19 @@ kern dump target --program <program> --invocation 1 \
 
 The program determines a fixed-row step's shape automatically. A variable-row
 program is reached through the prompt's chunks; `--chunk` controls their size.
-Invocation counts program executions, not generated tokens. `--steps`, EOS,
-and capacity retain the normal generation limits. A selection never reached
+With only a chunk forward, the entire prompt goes through its chunks. With
+only a one-row forward, each known prompt token advances that program once.
+An unsampled forward can run on supplied tokens, including `--prompt-ids`
+without a tokenizer. Continuing generation past those tokens requires an
+actual emitted token. When the selected chunk and fixed-row forwards both
+rely on the host for sampling,
+`--prefill-tokens N` routes the first N supplied token IDs through the chunk
+forward and feeds the remaining IDs to the fixed-row forward. Supply this
+boundary for a cut when neither of those two forwards emits tokens. The
+original host determines where to switch programs.
+Invocation counts program executions, including any
+calls used to build the prompt state. `--steps`, EOS, and capacity bound
+generation. A selection never reached
 before those limits is an error and does not publish a completion index.
 
 All selected calls run in one real invocation. Each call's prefix executes
@@ -127,7 +138,8 @@ their replay requirements; the runtime cannot infer a black-box kernel's full
 access extent. `--max-bytes` sets the raw payload budget, default 1073741824
 (1 GiB); an exceeded budget fails rather than silently dropping dependencies.
 
-`metadata` records the actual prompt IDs, sampling parameters, capacity and
+`metadata` records the supplied prompt IDs, the planned number of those IDs routed through
+the chunk forward (`prefill_tokens`), sampling parameters, capacity and
 emitted tokens. Its `observation` holds the program, invocation, cursor, vars,
 execution mode and `replay_requirements`. Each entry in `observation.calls`
 contains the complete call/op declarations, scalar values, launch conditions,

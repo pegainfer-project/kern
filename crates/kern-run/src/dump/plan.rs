@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
 use kern_manifest::types::{Arg, BufferKind, DType, Dim, ParamType};
-use kern_manifest::{Manifest, Protocol, Verified};
+use kern_manifest::{Manifest, Verified};
 use serde::{Deserialize, Serialize};
 
 /// Which side of a selected call to preserve.
@@ -94,12 +94,7 @@ impl Plan {
             "dump program `{}` must be a forward, not a once or derive program",
             selection.program
         );
-        let protocol = Protocol::check(m)?;
-        ensure!(
-            protocol.forwards.iter().any(|f| f.name == selection.program),
-            "dump program `{}` is not a protocol forward",
-            selection.program
-        );
+        ensure!(program.batch.is_some(), "dump program `{}` is not a protocol forward", selection.program);
 
         let mut calls = BTreeSet::new();
         for &index in &selection.indices {
