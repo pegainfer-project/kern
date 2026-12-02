@@ -13,6 +13,7 @@ use serde_json::json;
 use super::artifact::Writer;
 use super::capture;
 use super::plan::{Phase, Plan, Selection};
+use super::stage::StageInputs;
 use crate::config::{Config, Target};
 use crate::run::{self, RunOpts};
 
@@ -41,6 +42,9 @@ pub struct DumpOpts {
     /// Optional partial storage image: buffer:<name>=<start>:<end> or state:<name>=<start>:<end> (bytes)
     #[arg(long)]
     range: Vec<Region>,
+    /// JSON list of upstream activation files for a pipeline stage
+    #[arg(long)]
+    stage_inputs: Option<PathBuf>,
     /// Maximum raw payload bytes; weights and state are included (default 1 GiB)
     #[arg(long, default_value_t = 1 << 30, value_parser = clap::value_parser!(u64).range(1..))]
     max_bytes: u64,
@@ -94,12 +98,21 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
         );
     }
     let opts = o.run.resolve_dump(cfg, target, &selection.program, o.prefill_tokens)?;
-    let (mut ready, plan) = run::prepare(opts, |manifest, _| Plan::check(manifest, selection))?;
+    let (mut ready, (plan, stage_inputs)) = run::prepare(
+        opts,
+        |manifest, protocol| {
+            let plan = Plan::check(manifest, selection)?;
+            let inputs = StageInputs::check(o.stage_inputs.as_deref(), manifest, protocol, &plan.selection)?;
+            Ok((plan, inputs))
+        },
+        |(_, inputs), program, count| inputs.require_invocations(program, 0..count),
+    )?;
     let mut writer = Writer::create(&o.out, &ready.manifest_json, o.max_bytes)?;
     let mut observation = None;
     let mut emitted = Vec::new();
     ready.drive(|caller, forward, vars, invocation| {
         let rt = &mut caller.rt;
+        stage_inputs.write(rt, &forward.name, invocation, vars)?;
         let selected = forward.name == plan.selection.program && invocation == plan.selection.invocation;
         if selected {
             observation = Some(capture::record(rt, &plan, vars, caller.pos, &ranges, &mut writer)?);

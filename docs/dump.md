@@ -116,6 +116,23 @@ calls used to build the prompt state. `--steps`, EOS, and capacity bound
 generation. A selection never reached
 before those limits is an error and does not publish a completion index.
 
+A cut stage can run on its real upstream activations with
+`--stage-inputs inputs.json`. A head stage whose inputs are all host fills
+or tables needs only the prompt. For a later stage, list each incoming
+buffer it reads, for every invocation executed to reach the target:
+
+```json
+[
+  {"program": "prefill", "invocation": 0, "buffer": "hidden", "path": "chunk-0.bin"},
+  {"program": "prefill", "invocation": 1, "buffer": "hidden", "path": "chunk-1.bin"}
+]
+```
+
+Paths are relative to the list. Each raw file holds exactly the live bytes
+the upstream stage would transfer at that invocation's shape. These can be
+obtained from the upstream output after its last write using the matching
+byte range. Earlier invocations build the selected stage's actual state.
+
 All selected calls run in one real invocation. Each call's prefix executes
 once, its before images are read, the call executes once, and its after images
 are read before later calls can overwrite them. After the last selected call,

@@ -547,7 +547,9 @@ impl Protocol {
                             rows.var
                         ));
                     }
-                    if batch.groups != 1 && one(Fill::CuSeqlens).is_none() {
+                    // A pipeline stage may have no local consumer of the
+                    // row boundaries, so cutting drops that filled input.
+                    if batch.groups != 1 && m.cut.is_none() && one(Fill::CuSeqlens).is_none() {
                         errs.push(format!(
                             "{ctx}: rows set per call over {} groups needs a `cu_seqlens` fill to split them",
                             batch.groups

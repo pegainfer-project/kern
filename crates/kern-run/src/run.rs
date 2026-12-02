@@ -204,7 +204,7 @@ impl RunOpts {
 
 /// `kern run`.
 pub fn run(o: RunOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result<()> {
-    let (mut ready, ()) = prepare(o.resolve(cfg, target)?, |_, _| Ok(()))?;
+    let (mut ready, ()) = prepare(o.resolve(cfg, target)?, |_, _| Ok(()), |_, _, _| Ok(()))?;
     if let Some(dir) = &ready.probe_dir {
         return crate::probe::probe(
             &mut ready.caller,
@@ -425,9 +425,13 @@ pub(super) struct Prepared {
     probe_steps: usize,
 }
 
-/// Check the manifest before allocating a device, then load and stage the
-/// same sequence that `kern run` would drive.
-pub(super) fn prepare<T>(o: Opts, check: impl FnOnce(&Verified, &Protocol) -> Result<T>) -> Result<(Prepared, T)> {
+/// Check the manifest first, then the inputs of every prompt chunk required
+/// to reach the selected step. Both checks precede loading the device.
+pub(super) fn prepare<T>(
+    o: Opts,
+    check: impl FnOnce(&Verified, &Protocol) -> Result<T>,
+    check_chunks: impl FnOnce(&T, &str, u64) -> Result<()>,
+) -> Result<(Prepared, T)> {
     let manifest_json = std::fs::read_to_string(&o.inputs.manifest)
         .with_context(|| format!("reading manifest {}", o.inputs.manifest.display()))?;
     let t0 = Instant::now();
@@ -477,6 +481,10 @@ pub(super) fn prepare<T>(o: Opts, check: impl FnOnce(&Verified, &Protocol) -> Re
     };
     ensure!(!prompt_ids.is_empty(), "empty prompt");
     let prefill = forwards.prompt_rows(prompt_ids.len(), o.prefill_tokens, o.program.as_deref())?;
+    if prefill > 0 && forwards.step.as_ref().is_some_and(|step| Some(&step.name) == o.program.as_ref()) {
+        let forward = forwards.chunk.as_ref().expect("prompt rows require a chunk forward");
+        check_chunks(&checked, &forward.name, (prefill as u64).div_ceil(chunk))?;
+    }
     info!("prompt: {} tokens {prompt_ids:?}", prompt_ids.len());
     info!(
         "protocol: prompt chunks {:?}, fixed-row steps {:?}, stop tokens {:?}",

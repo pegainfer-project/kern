@@ -265,7 +265,14 @@ fn stage(
     for v in [serde_json::to_value(&buffers), serde_json::to_value(&ops), serde_json::to_value(&programs)] {
         collect_strings(&v.expect("serializable"), &mut strings);
     }
-    let vars = m.vars.iter().filter(|(k, _)| strings.contains(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    // Every stage still receives the whole batch's row and group counts,
+    // even when its own kernels never consume one of those axes directly.
+    let vars = m
+        .vars
+        .iter()
+        .filter(|(k, v)| strings.contains(*k) || matches!(v.axis, Some(VarAxis::Rows | VarAxis::Groups)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     Manifest {
         schema_version: m.schema_version,
         model: m.model.clone(),
@@ -318,7 +325,7 @@ fn writes<'a>(m: &'a Manifest, calls: &'a [Call]) -> BTreeSet<&'a str> {
 
 /// The buffers `calls` read before writing them whole: what must already
 /// hold its value when they start.
-fn live_in<'a>(m: &'a Manifest, calls: &'a [Call]) -> BTreeSet<&'a str> {
+pub fn live_in<'a>(m: &'a Manifest, calls: &'a [Call]) -> BTreeSet<&'a str> {
     let mut killed = BTreeSet::new();
     let mut live = BTreeSet::new();
     for c in calls {

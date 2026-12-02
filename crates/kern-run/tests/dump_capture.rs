@@ -1,11 +1,12 @@
 //! Real call-boundary capture on a tiny integer CUDA program: state written
 //! by its prefix, aliased packed storage beyond the live prefix, multiple
-//! outputs, and a state-only suffix. Every artifact and compiled fixture is
-//! removed on success, an error return, or a failed assertion.
+//! outputs, and a suffix that accumulates a value into state. The temporary
+//! directory owns every artifact and cubin through failure or success.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
@@ -18,14 +19,16 @@ use serde_json::{json, Value};
 
 #[path = "support/cuda.rs"]
 mod cuda;
+#[path = "support/stage_case.rs"]
+mod stage_case;
 
 const SOURCE: &str = r#"
 extern "C" __global__ void dump_prefix(
-    const long long* ids, long long* work, unsigned long long* memory) {
+    const long long* ids, long long* work, unsigned long long* memory, const int* starts) {
     if (blockIdx.x || threadIdx.x) return;
     memory[0] += 1;
     for (int i = 0; i < 16; ++i)
-        work[i] = 100 * i + ids[0] + memory[0];
+        work[i] = 100 * i + ids[i % starts[1]] + memory[0];
 }
 
 extern "C" __global__ void dump_target(
@@ -39,9 +42,9 @@ extern "C" __global__ void dump_target(
     visits[0] += 1;
 }
 
-extern "C" __global__ void dump_suffix(unsigned long long* memory) {
+extern "C" __global__ void dump_suffix(unsigned long long* memory, const long long* value) {
     if (blockIdx.x || threadIdx.x) return;
-    memory[2] += 1;
+    memory[2] += value[0];
 }
 "#;
 
@@ -80,11 +83,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Result<Self> {
+        Self::on_gpu(cuda::gpu()?, |_| {})
+    }
+
+    fn on_gpu(gpu: usize, configure: impl FnOnce(&mut Value)) -> Result<Self> {
         let temp = Temp::new()?;
-        let gpu = cuda::gpu()?;
         let sha = cuda::cubin(gpu, &temp.0, SOURCE)?;
         let launch = |entry: &str| json!({"module":"fixture", "entry":entry, "grid":[1,1,1], "block":[1,1,1]});
-        let manifest = json!({
+        let mut manifest = json!({
             "schema_version":7, "model":"dump-capture-fixture",
             "vars":{
                 "rows":{"max":4,"axis":"rows"},
@@ -93,6 +99,7 @@ impl Fixture {
             "states":{"memory":{"bytes":32}},
             "buffers":{
                 "ids":{"kind":"input","dtype":"i64","shape":["rows"],"fill":"token"},
+                "starts":{"kind":"input","dtype":"i32","shape":[3],"fill":"cu_seqlens"},
                 "work":{"kind":"workspace","dtype":"i64","shape":["rows",4]},
                 "visits":{"kind":"carry","dtype":"i64","shape":[1]},
                 "out":{"kind":"output","dtype":"i64","shape":["groups"],"fill":"tokens"},
@@ -101,7 +108,7 @@ impl Fixture {
             "modules":{"fixture":{"source":"fixture.cubin","sha256":sha}},
             "ops":{
                 "prefix":{
-                    "params":["in buffer<i64>","out buffer<i64>","inout state"],
+                    "params":["in buffer<i64>","out buffer<i64>","inout state","in buffer<i32>"],
                     "impl":{"launches":[launch("dump_prefix")]}
                 },
                 "target":{
@@ -109,23 +116,34 @@ impl Fixture {
                     "impl":{"launches":[launch("dump_target")]}
                 },
                 "suffix":{
-                    "params":["inout state"],
+                    "params":["inout state","in buffer<i64>"],
                     "impl":{"launches":[launch("dump_suffix")]}
                 }
             },
             "programs":{"step":{"batch":{"groups":1,"rows":1},"graph":true,"calls":[
-                {"label":"prefix","op":"prefix","args":[{"buf":"ids"},{"buf":"work"},{"state":"memory"}]},
+                {"label":"prefix","op":"prefix","args":[{"buf":"ids"},{"buf":"work"},{"state":"memory"},{"buf":"starts"}]},
                 {"label":"target","op":"target","args":[
                     {"buf":"work","offset":64},{"buf":"work","offset":96},{"state":"memory"},
                     {"buf":"visits"},{"buf":"out"},{"buf":"other"}
                 ]},
-                {"label":"suffix","op":"suffix","args":[{"state":"memory"}]}
+                {"label":"suffix","op":"suffix","args":[{"state":"memory"},{"buf":"visits"}]}
             ]}}
-        })
-        .to_string();
+        });
+        configure(&mut manifest);
+        let manifest = manifest.to_string();
         let verified = Verified::from_json(&manifest)?;
         fs::write(temp.0.join("manifest.json"), &manifest)?;
+        fs::write(temp.0.join("empty.safetensors"), [2u64.to_le_bytes().as_slice(), b"{}"].concat())?;
         Ok(Self { temp, manifest, verified, gpu })
+    }
+
+    fn dump(&self, manifest: &str, program: &str, invocation: u64, ids: &str, out: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kern"));
+        cmd.current_dir(&self.temp.0)
+            .args(["dump", "--manifest", manifest, "--weights", "empty.safetensors", "--kernels", "."])
+            .args(["--program", program, "--invocation", &invocation.to_string(), "--prompt-ids", ids, "--out", out])
+            .args(["--chunk", "2", "--eager", "--gpu", &self.gpu.to_string()]);
+        cmd
     }
 
     fn runtime(&self) -> Result<Runtime> {
@@ -137,6 +155,7 @@ impl Fixture {
             None,
         )?;
         rt.write_input("ids", &7i64.to_le_bytes())?;
+        rt.write_input("starts", &[0i32, 1].map(i32::to_le_bytes).concat())?;
         rt.write_buffer("visits", &0i64.to_le_bytes())?;
         rt.write_buffer("out", &(-91i64).to_le_bytes())?;
         rt.write_buffer("other", &(-92i64).to_le_bytes())?;
@@ -189,8 +208,9 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
         let before_work: Vec<i64> = (0..16).map(|i| 100 * i + 7 + count).collect();
         let mut after_work = before_work.clone();
         after_work[12] += 1000;
-        let before_state = vec![count, 41, count - 1, 43];
-        let final_state = vec![count, 41, count, 43];
+        let prior_visits = count * (count - 1) / 2;
+        let before_state = vec![count, 41, prior_visits, 43];
+        let final_state = vec![count, 41, prior_visits + count, 43];
 
         assert_eq!(
             (&metadata["program"], &metadata["invocation"], &metadata["cursor"], &metadata["execution"]),
@@ -231,7 +251,7 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
                 integers(&payload(&dir, target, "after", "buffer:out")?),
                 integers(&payload(&dir, target, "after", "buffer:other")?)
             ),
-            (vec![2014 + 3 * count], vec![-400 + count - 1])
+            (vec![2014 + 3 * count], vec![-400 + prior_visits])
         );
         if invocation == 0 {
             assert_eq!(

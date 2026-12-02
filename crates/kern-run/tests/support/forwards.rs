@@ -3,27 +3,15 @@ use std::process::Command;
 use super::{fs, integers, json, payload, Artifact, Fixture, Result, Value};
 
 fn cli(fixture: &Fixture, program: &str, ids: &str, invocation: u64, out: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kern"));
-    command
-        .current_dir(&fixture.temp.0)
-        .args(["dump", "--manifest", "manifest.json", "--weights", "empty.safetensors", "--kernels", "."])
-        .args(["--program", program, "--call-label", "prefix", "--chunk", "2", "--steps", "2", "--eager"])
-        .args(["--prompt-ids", ids, "--invocation", &invocation.to_string(), "--out", out])
-        .args(["--gpu", &fixture.gpu.to_string()]);
-    command
-}
-
-fn weights(fixture: &Fixture) -> Result<()> {
-    let mut file = 2u64.to_le_bytes().to_vec();
-    file.extend(b"{}");
-    Ok(fs::write(fixture.temp.0.join("empty.safetensors"), file)?)
+    let mut cmd = fixture.dump("manifest.json", program, invocation, ids, out);
+    cmd.args(["--call-label", "prefix", "--steps", "2"]);
+    cmd
 }
 
 #[test]
 #[ignore = "requires a CUDA GPU and nvcc"]
 fn standalone_forwards_capture_real_prompt_tokens_or_sampled_continuations() -> Result<()> {
     let fixture = Fixture::new()?;
-    weights(&fixture)?;
     // No tokenizer or EOS file. Every previous program increments the state
     // counter, including teacher-forced steps whose predictions are ignored.
     for (name, rows, samples, invocation, cursor, input) in [

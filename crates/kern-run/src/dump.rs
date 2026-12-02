@@ -5,5 +5,6 @@ pub mod capture;
 pub mod plan;
 
 mod cli;
+mod stage;
 
 pub use cli::{run, DumpOpts};
