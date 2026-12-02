@@ -148,7 +148,11 @@ By default every directly bound buffer and state is included, including actual
 weights, read-only KV, and output pre-images. Each selected storage is saved as
 its complete allocation, so static offsets and aliasing remain usable even when
 the invocation's shape is smaller than its allocation bound. Immutable weights
-are stored once. `--phase before|after|both` defaults to `both`; an after-only
+are stored once across calls. Within one call, when every argument bound to a
+storage is declared `in`, both phase mappings reference the same blob. This
+includes read-only state and derived weights held in carry buffers. A writable
+alias at any offset requires separate before and after images. Each blob counts
+once toward the budget. `--phase before|after|both` defaults to `both`; an after-only
 observation declares its missing replay inputs.
 
 To deliberately export a partial allocation, use `--range` with a half-open

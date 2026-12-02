@@ -197,10 +197,11 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
     for invocation in 0..2 {
         let dir = fixture.temp.0.join(format!("capture-{invocation}"));
         let plan = fixture.plan(invocation, vec![1, 2])?;
-        let output = Output { dir: &dir, manifest_json: &fixture.manifest, max_bytes: 4096 };
+        let output = Output { dir: &dir, manifest_json: &fixture.manifest, max_bytes: 408 };
         let (writer, metadata) = record(&rt, &plan, &vars(), invocation as i64, &BTreeMap::new(), output)?;
         writer.finish(metadata)?;
         let artifact = Artifact::read(&dir)?;
+        assert_eq!((artifact.blobs.len(), artifact.blobs.iter().map(|b| b.bytes).sum::<u64>()), (12, 408));
         let metadata = &artifact.metadata;
         let target = &metadata["calls"][0];
         let suffix = &metadata["calls"][1];
@@ -211,6 +212,9 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
         let prior_visits = count * (count - 1) / 2;
         let before_state = vec![count, 41, prior_visits, 43];
         let final_state = vec![count, 41, prior_visits + count, 43];
+        assert_eq!(target["before"]["state:memory"], target["after"]["state:memory"]);
+        assert_eq!(suffix["before"]["buffer:visits"], suffix["after"]["buffer:visits"]);
+        assert_ne!(target["after"]["state:memory"]["id"], suffix["before"]["state:memory"]["id"]);
 
         assert_eq!(
             (&metadata["program"], &metadata["invocation"], &metadata["cursor"], &metadata["execution"]),

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
-use kern_manifest::types::{Arg, BufferKind};
+use kern_manifest::types::{Arg, BufferKind, Dir};
 use kern_runtime::Runtime;
 use serde_json::{json, Value};
 
@@ -67,13 +67,12 @@ pub fn record(
     let mut required = 0u64;
     for (_, storages) in &prepared {
         for storage in storages {
-            let weight =
-                storage.kind == StorageKind::Buffer && rt.manifest.buffers[&storage.name].kind == BufferKind::Weight;
-            if weight && !weights.insert(key(storage)) {
+            if weight(rt, storage) && !weights.insert(key(storage)) {
                 continue;
             }
             let range = region(storage, ranges);
-            let copies = if plan.selection.phase == Phase::Both && !weight { 2 } else { 1 };
+            let phase = plan.selection.phase;
+            let copies = u64::from(phase != Phase::After) + u64::from(read_after(phase, storage));
             let bytes = (range.end - range.start).checked_mul(copies).context("dump payload size overflow")?;
             required = required.checked_add(bytes).context("dump payload size overflow")?;
         }
@@ -98,7 +97,11 @@ pub fn record(
         if plan.selection.phase != Phase::Before {
             for storage in &storages {
                 let name = key(storage);
-                let blob = image(rt, storage, region(storage, ranges), &mut writer, &mut immutable)?;
+                let blob = if read_after(plan.selection.phase, storage) {
+                    image(rt, storage, region(storage, ranges), &mut writer, &mut immutable)?
+                } else {
+                    before[&name].clone()
+                };
                 after.insert(name, blob);
             }
         }
@@ -166,6 +169,19 @@ fn region(storage: &Storage, ranges: &BTreeMap<String, Range<u64>>) -> Range<u64
     ranges.get(&key(storage)).cloned().unwrap_or(0..storage.bytes)
 }
 
+fn weight(rt: &Runtime, storage: &Storage) -> bool {
+    storage.kind == StorageKind::Buffer && rt.manifest.buffers[&storage.name].kind == BufferKind::Weight
+}
+
+// One writable alias, even at a different offset, can change the backing allocation.
+fn read_after(phase: Phase, storage: &Storage) -> bool {
+    match phase {
+        Phase::Before => false,
+        Phase::After => true,
+        Phase::Both => storage.arguments.iter().any(|arg| arg.param.dir() != Some(Dir::In)),
+    }
+}
+
 fn images(
     rt: &Runtime,
     storages: &[Storage],
@@ -184,8 +200,8 @@ fn image(
     immutable: &mut BTreeMap<String, Blob>,
 ) -> Result<Blob> {
     let name = key(storage);
-    let weight = storage.kind == StorageKind::Buffer && rt.manifest.buffers[&storage.name].kind == BufferKind::Weight;
-    if weight {
+    let cache = weight(rt, storage);
+    if cache {
         if let Some(blob) = immutable.get(&name) {
             return Ok(blob.clone());
         }
@@ -197,7 +213,7 @@ fn image(
             StorageKind::State => rt.read_state_at(&storage.name, offset, len)?,
         })
     })?;
-    if weight {
+    if cache {
         immutable.insert(name, blob.clone());
     }
     Ok(blob)
