@@ -10,7 +10,6 @@ use anyhow::{ensure, Context, Result};
 use clap::Args;
 use serde_json::json;
 
-use super::artifact::Writer;
 use super::capture;
 use super::plan::{Phase, Plan, Selection};
 use super::stage::StageInputs;
@@ -102,12 +101,13 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
         opts,
         |manifest, protocol| {
             let plan = Plan::check(manifest, selection)?;
+            plan.check_ranges(manifest, &ranges)?;
             let inputs = StageInputs::check(o.stage_inputs.as_deref(), manifest, protocol, &plan.selection)?;
             Ok((plan, inputs))
         },
         |(_, inputs), program, count| inputs.require_invocations(program, 0..count),
     )?;
-    let mut writer = Writer::create(&o.out, &ready.manifest_json, o.max_bytes)?;
+    let manifest_json = std::mem::take(&mut ready.manifest_json);
     let mut observation = None;
     let mut emitted = Vec::new();
     ready.drive(|caller, forward, vars, invocation| {
@@ -115,7 +115,8 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
         stage_inputs.write(rt, &forward.name, invocation, vars)?;
         let selected = forward.name == plan.selection.program && invocation == plan.selection.invocation;
         if selected {
-            observation = Some(capture::record(rt, &plan, vars, caller.pos, &ranges, &mut writer)?);
+            let output = capture::Output { dir: &o.out, manifest_json: &manifest_json, max_bytes: o.max_bytes };
+            observation = Some(capture::record(rt, &plan, vars, caller.pos, &ranges, output)?);
         } else {
             rt.issue(&forward.name, vars)?;
             rt.synchronize()?;
@@ -126,7 +127,7 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
         }
         Ok(if selected { ControlFlow::Break(()) } else { ControlFlow::Continue(tokens) })
     })?;
-    let observation = observation.with_context(|| {
+    let (writer, observation) = observation.with_context(|| {
         format!(
             "dump program `{}` invocation {} was not reached before generation stopped",
             plan.selection.program, plan.selection.invocation

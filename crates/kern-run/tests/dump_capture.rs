@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use kern_manifest::Verified;
-use kern_run::dump::artifact::{Artifact, Writer};
-use kern_run::dump::capture::record;
+use kern_run::dump::artifact::Artifact;
+use kern_run::dump::capture::{record, Output};
 use kern_run::dump::plan::{Phase, Plan, Selection};
 use kern_runtime::{Capacity, Runtime};
 use serde_json::{json, Value};
@@ -197,8 +197,8 @@ fn real_boundaries_preserve_read_only_state_aliases_and_every_output() -> Result
     for invocation in 0..2 {
         let dir = fixture.temp.0.join(format!("capture-{invocation}"));
         let plan = fixture.plan(invocation, vec![1, 2])?;
-        let mut writer = Writer::create(&dir, &fixture.manifest, 4096)?;
-        let metadata = record(&rt, &plan, &vars(), invocation as i64, &BTreeMap::new(), &mut writer)?;
+        let output = Output { dir: &dir, manifest_json: &fixture.manifest, max_bytes: 4096 };
+        let (writer, metadata) = record(&rt, &plan, &vars(), invocation as i64, &BTreeMap::new(), output)?;
         writer.finish(metadata)?;
         let artifact = Artifact::read(&dir)?;
         let metadata = &artifact.metadata;

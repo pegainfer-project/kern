@@ -123,6 +123,28 @@ impl Plan {
         Ok(Self { selection, calls: calls.into_iter().collect() })
     }
 
+    /// A range can only narrow a storage the selection would already capture.
+    pub(super) fn check_ranges(&self, m: &Manifest, ranges: &BTreeMap<String, std::ops::Range<u64>>) -> Result<()> {
+        if ranges.is_empty() {
+            return Ok(());
+        }
+        let calls = &m.programs[&self.selection.program].calls;
+        let bound: BTreeSet<_> = self
+            .calls
+            .iter()
+            .flat_map(|&i| &calls[i].args)
+            .filter_map(|arg| match arg {
+                Arg::Buf { buf, .. } => Some(format!("buffer:{buf}")),
+                Arg::State { state, .. } => Some(format!("state:{state}")),
+                _ => None,
+            })
+            .collect();
+        for name in ranges.keys() {
+            ensure!(bound.contains(name), "dump range `{name}` is not bound by a selected call");
+        }
+        Ok(())
+    }
+
     /// Every buffer and state passed to a selected call, in first-argument
     /// order. Allocation keys are `buffer:<name>` and `state:<name>`; repeated
     /// arguments share one image while keeping their distinct offsets.

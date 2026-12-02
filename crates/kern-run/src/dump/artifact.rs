@@ -147,11 +147,10 @@ impl Writer {
         Ok(blob)
     }
 
-    /// Check the complete planned payload before running a selected prefix.
-    pub fn check_budget(&self, additional: u64) -> Result<u64> {
+    fn check_budget(&self, additional: u64) -> Result<u64> {
         ensure!(!self.failed, "dump writer cannot continue after a failed blob");
         let total = self.bytes.checked_add(additional).context("dump payload size overflow")?;
-        ensure!(total <= self.max_bytes, "dump payload needs {total} bytes; budget is {} bytes", self.max_bytes);
+        check_size(total, self.max_bytes)?;
         Ok(total)
     }
 
@@ -176,6 +175,11 @@ impl Writer {
         File::open(&self.dir)?.sync_all()?;
         Ok(artifact)
     }
+}
+
+pub(super) fn check_size(bytes: u64, limit: u64) -> Result<()> {
+    ensure!(bytes <= limit, "dump payload needs {bytes} bytes; budget is {limit} bytes");
+    Ok(())
 }
 
 fn regular_file(path: &Path) -> Result<()> {

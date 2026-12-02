@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use kern_manifest::types::{Arg, BufferKind};
@@ -14,6 +15,14 @@ use super::artifact::{Blob, Writer};
 use super::plan::{Phase, Plan, Storage, StorageKind};
 use crate::Vars;
 
+/// Destination for one observation. It is opened only after the selected
+/// invocation's storage ranges and total payload have been checked.
+pub struct Output<'a> {
+    pub dir: &'a Path,
+    pub manifest_json: &'a str,
+    pub max_bytes: u64,
+}
+
 /// Preserve selected calls of one invocation and finish the whole program.
 /// Ranges are byte intervals keyed by `buffer:<name>` or `state:<name>`;
 /// omitted intervals preserve the whole allocation, including argument aliases.
@@ -23,8 +32,8 @@ pub fn record(
     vars: &Vars,
     position: i64,
     ranges: &BTreeMap<String, Range<u64>>,
-    writer: &mut Writer,
-) -> Result<Value> {
+    output: Output<'_>,
+) -> Result<(Writer, Value)> {
     let allocations = rt
         .buffer_sizes()
         .into_iter()
@@ -69,7 +78,8 @@ pub fn record(
             required = required.checked_add(bytes).context("dump payload size overflow")?;
         }
     }
-    writer.check_budget(required)?;
+    super::artifact::check_size(required, output.max_bytes)?;
+    let mut writer = Writer::create(output.dir, output.manifest_json, output.max_bytes)?;
 
     let program = &plan.selection.program;
     let calls = &rt.manifest.programs[program].calls;
@@ -79,7 +89,7 @@ pub fn record(
     for (index, storages) in prepared {
         rt.run_range(program, vars, lo, index)?;
         let before = if plan.selection.phase != Phase::After {
-            images(rt, &storages, ranges, writer, &mut immutable)?
+            images(rt, &storages, ranges, &mut writer, &mut immutable)?
         } else {
             BTreeMap::new()
         };
@@ -88,7 +98,7 @@ pub fn record(
         if plan.selection.phase != Phase::Before {
             for storage in &storages {
                 let name = key(storage);
-                let blob = image(rt, storage, region(storage, ranges), writer, &mut immutable)?;
+                let blob = image(rt, storage, region(storage, ranges), &mut writer, &mut immutable)?;
                 after.insert(name, blob);
             }
         }
@@ -139,9 +149,10 @@ pub fn record(
             replay_requirements.push(format!("`{name}` is partial; its complete argument access extent is unknown"));
         }
     }
-    Ok(
+    Ok((
+        writer,
         json!({"program":program,"invocation":plan.selection.invocation,"cursor":position,"vars":vars,"execution":"eager_serial","rank":0,"phase":plan.selection.phase,"replay_requirements":replay_requirements,"calls":observed}),
-    )
+    ))
 }
 
 fn key(storage: &Storage) -> String {

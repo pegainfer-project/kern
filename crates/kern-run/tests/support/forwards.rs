@@ -94,3 +94,33 @@ fn standalone_forwards_capture_real_prompt_tokens_or_sampled_continuations() -> 
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a CUDA GPU and nvcc"]
+fn an_unreached_invocation_or_invalid_payload_leaves_its_destination_reusable() -> Result<()> {
+    let fixture = Fixture::new()?;
+    for (out, invocation, extra, reason) in [
+        ("absent", 2, &[][..], "was not reached"),
+        ("empty", 1, &["--stop-tokens", "2017"][..], "was not reached"),
+        ("over-budget", 0, &["--max-bytes", "1"][..], "budget"),
+        ("out-of-bounds", 0, &["--range", "state:memory=0:33"][..], "exceeds allocation"),
+    ] {
+        let path = fixture.temp.0.join(out);
+        if out == "empty" {
+            fs::create_dir(&path)?;
+        }
+        let rejected = cli(&fixture, "step", "7", invocation, out).args(extra).output()?;
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(!rejected.status.success() && stderr.contains(reason), "{out}: {stderr}");
+        assert!(rejected.stdout.is_empty(), "{out} printed generated text");
+        if out == "empty" {
+            assert!(fs::read_dir(&path)?.next().is_none());
+        } else {
+            assert!(!path.exists(), "{out} was created before capture");
+        }
+        let retry = cli(&fixture, "step", "7", 0, out).output()?;
+        assert!(retry.status.success(), "retry {out}: {}", String::from_utf8_lossy(&retry.stderr));
+        Artifact::read(&path)?;
+    }
+    Ok(())
+}

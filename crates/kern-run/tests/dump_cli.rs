@@ -68,7 +68,7 @@ fn fixture() -> Value {
     json!({
         "schema_version": 7, "model": "fixture",
         "vars": {"rows": {"max": 2, "axis": "rows"}, "groups": {"max": 1, "axis": "groups"}},
-        "states": {"cache": {"bytes": 16}},
+        "states": {"cache": {"bytes": 16}, "other": {"bytes": 16}},
         "buffers": {
             "input": {"kind": "input", "dtype": "i64", "shape": ["rows"], "fill": "token"},
             "output": {"kind": "output", "dtype": "i64", "shape": ["groups"], "fill": "tokens"}
@@ -80,7 +80,7 @@ fn fixture() -> Value {
         }},
         "programs": {"step": {"batch": {"groups": 1, "rows": 1}, "calls": [
             {"label": "prepare", "op": "emit", "args": [{"buf": "input"}, {"buf": "output"}, {"state": "cache"}]},
-            {"label": "repeat", "op": "emit", "args": [{"buf": "input"}, {"buf": "output"}, {"state": "cache"}]}
+            {"label": "repeat", "op": "emit", "args": [{"buf": "input"}, {"buf": "output"}, {"state": "other"}]}
         ]}}
     })
 }
@@ -121,12 +121,18 @@ fn valid_phase_and_range_syntax_reaches_static_selection_checks() {
 }
 
 #[test]
-fn static_program_labels_and_indices_fail_before_gpu_loading() {
+fn invalid_static_selections_fail_before_gpu_loading() {
     let cases: &[(&[&str], &str)] = &[
         (&["--program", "absent", "--call-index", "0"], "absent"),
         (&["--program", "step", "--call-label", "par"], "no call has label `par`"),
         (&["--program", "step", "--call-label", "prepare,absent"], "no call has label `absent`"),
         (&["--program", "step", "--call-index", "0,9"], "call index 9 outside 0..2"),
+        (&["--program", "step", "--call-index", "0", "--range", "state:typo=0:4"], "range `state:typo` is not bound"),
+        (
+            &["--program", "step", "--call-index", "0", "--range", "buffer:cache=0:4"],
+            "range `buffer:cache` is not bound",
+        ),
+        (&["--program", "step", "--call-index", "0", "--range", "state:other=0:4"], "range `state:other` is not bound"),
     ];
     for (args, expected) in cases {
         let temp = Temp::new();

@@ -114,7 +114,10 @@ original host determines where to switch programs.
 Invocation counts program executions, including any
 calls used to build the prompt state. `--steps`, EOS, and capacity bound
 generation. A selection never reached
-before those limits is an error and does not publish a completion index.
+before those limits is an error on stderr. The destination remains absent
+or empty. Range names are checked against the selection before device load.
+The destination is opened only after the target invocation is reached and
+the actual ranges and payload budget pass.
 
 A cut stage can run on its real upstream activations with
 `--stage-inputs inputs.json`. A head stage whose inputs are all host fills
