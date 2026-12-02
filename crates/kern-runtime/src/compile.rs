@@ -13,7 +13,8 @@ use std::sync::Arc;
 use cudarc::cublaslt::CudaBlasLT;
 use cudarc::driver::{result as cu, sys, CudaStream};
 use kern_manifest::types::{
-    Arg, Call, Dim, Expr, FieldSrc, LaunchArg, Manifest, Op, Pack, ParamType, TensorMap, TmaDType, Var, VarAxis, When,
+    Arg, Call, Dim, Expr, FieldSrc, LaunchArg, Manifest, Op, Pack, ParamType, TensorMap, TmaBase, TmaDType, Var,
+    VarAxis, When,
 };
 use std::os::raw::c_void;
 
@@ -622,10 +623,13 @@ fn compile_call(
                 }
                 LaunchArg::Pack { pack } => {
                     for f in &pack.fields {
-                        if let FieldSrc::Param { param } | FieldSrc::TensorMap { tensormap: TensorMap { param, .. } } =
-                            &f.src
-                        {
-                            touches_peer |= peer.get(*param).copied().unwrap_or(false);
+                        let param = match &f.src {
+                            FieldSrc::Param { param } => Some(*param),
+                            FieldSrc::TensorMap { tensormap } => tensormap.param,
+                            _ => None,
+                        };
+                        if let Some(param) = param {
+                            touches_peer |= peer.get(param).copied().unwrap_or(false);
                         }
                     }
                 }
@@ -770,7 +774,7 @@ fn pack_plan(
                     pack.size
                 );
             }
-            maps.push((at, tensor_map_blob(t, vals, c, li)?));
+            maps.push((at, tensor_map_blob(t, vals, c, rop, li)?));
             continue;
         }
         let (slot, natural) = match &f.src {
@@ -805,29 +809,37 @@ fn pack_plan(
     Ok(PackPlan { size: pack.size as usize, fields, maps })
 }
 
-/// Encode a tensormap field over the call's finished pointer for its interface param.
-fn tensor_map_blob(t: &TensorMap, vals: &[Slot], c: &Call, li: usize) -> Result<TmaBlob> {
-    let Some(Slot::Const(rv)) = vals.get(t.param) else {
-        bail!(Manifest, "launch #{li}: tensormap over interface param #{} which is not a pointer", t.param);
-    };
-    let Some(buf) = c.args.get(t.param) else {
-        bail!(Manifest, "launch #{li}: malformed tensormap over interface param #{}", t.param);
+/// Encode a tensormap field over the call's finished pointer for its interface
+/// param, or over the op's scratch.
+fn tensor_map_blob(t: &TensorMap, vals: &[Slot], c: &Call, rop: &ResolvedOp, li: usize) -> Result<TmaBlob> {
+    let (rv, what) = match t.base() {
+        Some(TmaBase::Param(p)) => {
+            let Some(Slot::Const(rv)) = vals.get(p) else {
+                bail!(Manifest, "launch #{li}: tensormap over interface param #{p} which is not a pointer");
+            };
+            let Some(buf) = c.args.get(p) else {
+                bail!(Manifest, "launch #{li}: malformed tensormap over interface param #{p}");
+            };
+            (*rv, format!("interface param #{p} ({buf})"))
+        }
+        Some(TmaBase::Scratch(s)) => match rop.scratch.get(s) {
+            Some(b) => (RVal { val: b.ptr, bytes: b.bytes }, format!("scratch `{s}`")),
+            None => bail!(Manifest, "launch #{li}: tensormap over unknown scratch `{s}`"),
+        },
+        None => bail!(Manifest, "launch #{li}: a tensormap names exactly one of `param` and `scratch`"),
     };
     if !t.wrap {
-        let fp = t.footprint().ok_or_else(|| {
-            Error::Manifest(format!("launch #{li}: malformed tensormap over interface param #{}", t.param))
-        })?;
+        let fp =
+            t.footprint().ok_or_else(|| Error::Manifest(format!("launch #{li}: malformed tensormap over {what}")))?;
         if fp > rv.bytes {
             bail!(
                 Manifest,
-                "launch #{li}: tensormap over interface param #{} addresses {fp} bytes but {buf} has {} bytes left",
-                t.param,
+                "launch #{li}: tensormap over {what} addresses {fp} bytes but it has {} bytes left",
                 rv.bytes
             );
         }
     }
-    encode_tensor_map(t, *rv)
-        .map_err(|e| Error::Cuda(format!("launch #{li}: tensormap over interface param #{}: {e}", t.param)))
+    encode_tensor_map(t, rv).map_err(|e| Error::Cuda(format!("launch #{li}: tensormap over {what}: {e}")))
 }
 
 /// Lower a buffer/state arg to its finished pointer value.

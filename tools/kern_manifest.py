@@ -133,9 +133,10 @@ def fold_constants(m):
         def fold(a, keep_keys=()):
             # a launch arg or a pack field: a folded param becomes the call's literal
             # (a pack field keeps its offset/width), any other param is renumbered;
-            # a tensormap field renumbers the buffer it describes
+            # a tensormap field renumbers the buffer it describes (a scratch one is kept)
             if "tensormap" in a:
-                return {**a, "tensormap": {**a["tensormap"], "param": renumber[a["tensormap"]["param"]]}}
+                tm = a["tensormap"]
+                return a if "param" not in tm else {**a, "tensormap": {**tm, "param": renumber[tm["param"]]}}
             if "param" not in a:
                 return a
             if a["param"] in folded:
