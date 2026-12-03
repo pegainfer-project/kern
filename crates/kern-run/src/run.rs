@@ -25,10 +25,9 @@ use kern_manifest::{Protocol, Verified};
 use kern_runtime::{Capacity, Runtime};
 use tracing::info;
 
-/// Flags of `kern run`; anything not given comes from the target in
-/// kern.toml, then from the defaults.
+/// Single-sequence inputs and generation settings shared by run and dump.
 #[derive(Args, Debug, Clone)]
-pub struct RunOpts {
+pub(super) struct SequenceOpts {
     /// Manifest JSON (must pass verification)
     #[arg(long)]
     manifest: Option<PathBuf>,
@@ -105,6 +104,12 @@ pub struct RunOpts {
     /// The draws' seed: the same seed and prompt replay the same tokens
     #[arg(long, default_value_t = 0)]
     seed: i64,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RunOpts {
+    #[command(flatten)]
+    sequence: SequenceOpts,
 
     /// Debug: dump activations of the first prefill chunk and `--probe-steps`
     /// decode steps into this directory, then exit: after every call whose
@@ -137,12 +142,9 @@ pub(super) struct Opts {
     eager: bool,
     rows: Option<u64>,
     sampling: Sampling,
-    probe_dir: Option<PathBuf>,
-    probe_labels: String,
-    probe_steps: usize,
 }
 
-impl RunOpts {
+impl SequenceOpts {
     /// A selected fixed-rows program determines the generated step shape;
     /// prompt chunks keep the normal run's choice of a later step.
     pub(super) fn resolve_dump(
@@ -152,7 +154,6 @@ impl RunOpts {
         program: &str,
         prefill_tokens: Option<usize>,
     ) -> Result<Opts> {
-        ensure!(self.probe_dir.is_none(), "--probe-dir cannot be combined with kern dump");
         ensure!(
             self.temperature.is_finite() && self.top_p.is_finite() && self.min_p.is_finite(),
             "dump sampling parameters must be finite"
@@ -194,9 +195,6 @@ impl RunOpts {
                 min_p: self.min_p,
                 seed: self.seed,
             },
-            probe_dir: self.probe_dir,
-            probe_labels: self.probe_labels,
-            probe_steps: self.probe_steps,
             inputs,
         })
     }
@@ -204,16 +202,16 @@ impl RunOpts {
 
 /// `kern run`.
 pub fn run(o: RunOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result<()> {
-    let (mut ready, ()) = prepare(o.resolve(cfg, target)?, |_, _| Ok(()), |_, _, _| Ok(()))?;
-    if let Some(dir) = &ready.probe_dir {
+    let (mut ready, ()) = prepare(o.sequence.resolve(cfg, target)?, |_, _| Ok(()), |_, _, _| Ok(()))?;
+    if let Some(dir) = &o.probe_dir {
         return crate::probe::probe(
             &mut ready.caller,
             &ready.prompt_ids,
             dir,
-            &ready.probe_labels,
+            &o.probe_labels,
             ready.chunk,
             ready.forwards.step.as_ref().context("probe requires a fixed-row forward")?,
-            ready.probe_steps,
+            o.probe_steps,
         );
     }
     let generated = ready.drive(|caller, f, vars, _| {
@@ -420,9 +418,6 @@ pub(super) struct Prepared {
     pub(super) prefill: usize,
     limit: usize,
     stop_tokens: Vec<i64>,
-    probe_dir: Option<PathBuf>,
-    probe_labels: String,
-    probe_steps: usize,
 }
 
 /// Check the manifest first, then the inputs of every prompt chunk required
@@ -544,9 +539,6 @@ pub(super) fn prepare<T>(
             prefill,
             limit,
             stop_tokens: o.inputs.stop_tokens,
-            probe_dir: o.probe_dir,
-            probe_labels: o.probe_labels,
-            probe_steps: o.probe_steps,
         },
         checked,
     ))

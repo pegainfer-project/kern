@@ -92,6 +92,18 @@ fn rejected(output: Output, code: i32, expected: &str) {
 }
 
 #[test]
+fn only_run_exposes_the_probe_flags() {
+    for (command, accepts_probe) in [("run", true), ("dump", false)] {
+        let help = Command::new(env!("CARGO_BIN_EXE_kern")).args([command, "--help"]).output().unwrap();
+        assert!(help.status.success());
+        let help = String::from_utf8(help.stdout).unwrap();
+        for flag in ["--probe-dir", "--probe-labels", "--probe-steps"] {
+            assert_eq!(help.contains(flag), accepts_probe, "{command} --help: {flag}");
+        }
+    }
+}
+
+#[test]
 fn valid_phase_and_range_syntax_reaches_static_selection_checks() {
     for phase in ["before", "after", "both"] {
         let temp = Temp::new();

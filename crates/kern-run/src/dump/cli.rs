@@ -14,12 +14,12 @@ use super::capture;
 use super::plan::{Phase, Plan, Selection};
 use super::stage::StageInputs;
 use crate::config::{Config, Target};
-use crate::run::{self, RunOpts};
+use crate::run::{self, SequenceOpts};
 
 #[derive(Args, Debug)]
 pub struct DumpOpts {
     #[command(flatten)]
-    run: RunOpts,
+    sequence: SequenceOpts,
     /// The protocol forward whose real invocation is observed
     #[arg(long)]
     program: String,
@@ -96,7 +96,7 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
             o.out.display()
         );
     }
-    let opts = o.run.resolve_dump(cfg, target, &selection.program, o.prefill_tokens)?;
+    let opts = o.sequence.resolve_dump(cfg, target, &selection.program, o.prefill_tokens)?;
     let (mut ready, (plan, stage_inputs)) = run::prepare(
         opts,
         |manifest, protocol| {
