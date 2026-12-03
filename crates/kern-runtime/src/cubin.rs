@@ -59,6 +59,21 @@ pub(crate) struct LoadedModule {
     pub module: sys::CUmodule,
 }
 
+impl LoadedModule {
+    /// Hand the raw driver handle off to `Runtime`, disabling drop cleanup.
+    pub(crate) fn into_raw(mut self) -> sys::CUmodule {
+        std::mem::replace(&mut self.module, std::ptr::null_mut())
+    }
+}
+
+impl Drop for LoadedModule {
+    fn drop(&mut self) {
+        if !self.module.is_null() {
+            unsafe { sys::cuModuleUnload(self.module) };
+        }
+    }
+}
+
 /// Format a list of kernel directories for diagnostics.
 pub(crate) fn fmt_dirs(dirs: &[&Path]) -> String {
     if dirs.is_empty() {
