@@ -59,6 +59,21 @@ pub(crate) struct LoadedModule {
     pub module: sys::CUmodule,
 }
 
+impl LoadedModule {
+    /// Hand the raw driver handle off to `Runtime`, disabling drop cleanup.
+    pub(crate) fn into_raw(mut self) -> sys::CUmodule {
+        std::mem::replace(&mut self.module, std::ptr::null_mut())
+    }
+}
+
+impl Drop for LoadedModule {
+    fn drop(&mut self) {
+        if !self.module.is_null() {
+            unsafe { sys::cuModuleUnload(self.module) };
+        }
+    }
+}
+
 /// Load the modules the manifest pins, keyed by sha256 of the file. Every
 /// `.cubin` in the directory (if one is given) is hashed; only artifacts
 /// whose hash the manifest's `modules` table names are loaded — the
