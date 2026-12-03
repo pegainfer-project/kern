@@ -76,9 +76,10 @@ not establish their validity as tensor elements. The capture layer records
 state allocation sizes and original declarations without inventing a semantic
 dtype, shape, or stride for opaque state.
 
-Finite JSON numbers do not represent all floating-point bit patterns. A scalar
-that needs exact preservation is represented by its declared type and original
-bits, for example `{"type": "f32", "bits": "7fc12345"}` for one NaN payload.
+Each `f32` scalar entry stores the argument index, parameter type and original
+32-bit pattern as an unsigned JSON integer. For example, an argument with the
+value `1.5` at index 0 is recorded as
+`{"index": 0, "param": "f32", "value": {"bits": 1069547520}}`.
 Raw blobs preserve NaNs, infinities, signed zeros, and packed formats unchanged.
 The file I/O layer does not convert special values or infer typed scalar fields.
 
