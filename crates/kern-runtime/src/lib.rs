@@ -178,7 +178,8 @@ pub struct Runtime {
     ops: BTreeMap<String, compile::ResolvedOp>,
     /// Per kernel: the module each impl step resolved to (introspection).
     resolution: Vec<(String, Vec<String>)>,
-    n_modules: usize,
+    /// Loaded CUDA modules kept alive for `ops` and `graphs`, unloaded on drop.
+    modules: Vec<sys::CUmodule>,
     /// (program, dense var values) -> instantiated CUDA graph. Grid dims
     /// and scalar args are baked in at capture, so one program holds one
     /// graph per var assignment it was captured at (a batched decode keeps
@@ -230,12 +231,15 @@ impl Drop for Runtime {
         for ev in self.joins {
             unsafe { sys::cuEventDestroy_v2(ev) };
         }
+        for module in self.modules.drain(..) {
+            unsafe { sys::cuModuleUnload(module) };
+        }
     }
 }
 
 impl Runtime {
     pub fn module_count(&self) -> usize {
-        self.n_modules
+        self.modules.len()
     }
 
     /// (name, class, allocated bytes) for every buffer device memory

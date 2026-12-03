@@ -306,7 +306,7 @@ impl Runtime {
             programs,
             ops: resolved,
             resolution,
-            n_modules: modules.len(),
+            modules: modules.into_iter().map(cubin::LoadedModule::into_raw).collect(),
             graphs: BTreeMap::new(),
             traced: BTreeMap::new(),
             kv: std::sync::atomic::AtomicU64::new(crate::trace::NO_KV),
