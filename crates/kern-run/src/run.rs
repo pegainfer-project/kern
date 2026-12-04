@@ -10,6 +10,7 @@
 //! `info`); stdout carries only the generated text.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,17 +18,16 @@ use anyhow::{ensure, Context, Result};
 use clap::Args;
 
 use crate::config::{Config, Target};
-use crate::{Caller, Given, Inputs};
-use kern_manifest::protocol::{Rows, Sampling};
-use kern_manifest::types::BufferKind;
-use kern_manifest::Verified;
+use crate::{Caller, Given, Inputs, Vars};
+use kern_manifest::protocol::{Forward, Rows, Sampling};
+use kern_manifest::types::{BufferKind, Fill};
+use kern_manifest::{Protocol, Verified};
 use kern_runtime::{Capacity, Runtime};
 use tracing::info;
 
-/// Flags of `kern run`; anything not given comes from the target in
-/// kern.toml, then from the defaults.
+/// Single-sequence inputs and generation settings shared by run and dump.
 #[derive(Args, Debug, Clone)]
-pub struct RunOpts {
+pub(super) struct SequenceOpts {
     /// Manifest JSON (must pass verification)
     #[arg(long)]
     manifest: Option<PathBuf>,
@@ -104,6 +104,12 @@ pub struct RunOpts {
     /// The draws' seed: the same seed and prompt replay the same tokens
     #[arg(long, default_value_t = 0)]
     seed: i64,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct RunOpts {
+    #[command(flatten)]
+    sequence: SequenceOpts,
 
     /// Debug: dump activations of the first prefill chunk and `--probe-steps`
     /// decode steps into this directory, then exit: after every call whose
@@ -124,9 +130,10 @@ pub struct RunOpts {
 
 /// Resolved options: the shared inputs, plus what only `kern run` has an
 /// opinion about.
-struct Opts {
+pub(super) struct Opts {
     inputs: Inputs,
-    tokenizer: PathBuf,
+    program: Option<String>,
+    prefill_tokens: Option<usize>,
     prompt: String,
     prompt_ids: Vec<i64>,
     steps: usize,
@@ -135,12 +142,28 @@ struct Opts {
     eager: bool,
     rows: Option<u64>,
     sampling: Sampling,
-    probe_dir: Option<PathBuf>,
-    probe_labels: String,
-    probe_steps: usize,
 }
 
-impl RunOpts {
+impl SequenceOpts {
+    /// A selected fixed-rows program determines the generated step shape;
+    /// prompt chunks keep the normal run's choice of a later step.
+    pub(super) fn resolve_dump(
+        self,
+        cfg: Option<&Config>,
+        t: Option<&Target>,
+        program: &str,
+        prefill_tokens: Option<usize>,
+    ) -> Result<Opts> {
+        ensure!(
+            self.temperature.is_finite() && self.top_p.is_finite() && self.min_p.is_finite(),
+            "dump sampling parameters must be finite"
+        );
+        let mut opts = self.resolve(cfg, t)?;
+        opts.program = Some(program.to_owned());
+        opts.prefill_tokens = prefill_tokens;
+        Ok(opts)
+    }
+
     fn resolve(self, cfg: Option<&Config>, t: Option<&Target>) -> Result<Opts> {
         let given = Given {
             manifest: self.manifest,
@@ -152,12 +175,9 @@ impl RunOpts {
             ..Default::default()
         };
         let inputs = Inputs::resolve(given, cfg, t)?;
-        ensure!(
-            !inputs.stop_tokens.is_empty(),
-            "no stop tokens: no eos_token_id in the weights dir(s)' generation_config.json / config.json and no --stop-tokens"
-        );
         Ok(Opts {
-            tokenizer: inputs.tokenizer()?.to_path_buf(),
+            program: None,
+            prefill_tokens: None,
             prompt: self
                 .prompt
                 .or_else(|| cfg.and_then(|c| c.run.prompt.clone()))
@@ -175,9 +195,6 @@ impl RunOpts {
                 min_p: self.min_p,
                 seed: self.seed,
             },
-            probe_dir: self.probe_dir,
-            probe_labels: self.probe_labels,
-            probe_steps: self.probe_steps,
             inputs,
         })
     }
@@ -185,7 +202,29 @@ impl RunOpts {
 
 /// `kern run`.
 pub fn run(o: RunOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result<()> {
-    execute(o.resolve(cfg, target)?)
+    let (mut ready, ()) = prepare(o.sequence.resolve(cfg, target)?, |_, _| Ok(()), |_, _, _| Ok(()))?;
+    if let Some(dir) = &o.probe_dir {
+        return crate::probe::probe(
+            &mut ready.caller,
+            &ready.prompt_ids,
+            dir,
+            &o.probe_labels,
+            ready.chunk,
+            ready.forwards.step.as_ref().context("probe requires a fixed-row forward")?,
+            o.probe_steps,
+        );
+    }
+    let generated = ready.drive(|caller, f, vars, _| {
+        caller.rt.issue(&f.name, vars)?;
+        caller.rt.synchronize()?;
+        Ok(ControlFlow::Continue(caller.emitted(f)?))
+    })?;
+    let ids: Vec<_> = generated.iter().map(|&t| t as u32).collect();
+    let tokenizer = ready.tokenizer.context("kern run requires a tokenizer")?;
+    let text = tokenizer.decode(&ids, false).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
+    info!("generated ids: {generated:?}");
+    println!("{}{}", ready.prompt, text);
+    Ok(())
 }
 
 fn human(bytes: u64) -> String {
@@ -285,11 +324,173 @@ fn banner(rt: &Runtime, manifest: &Path, kernels: &[PathBuf], load: Duration) {
     }
 }
 
-fn execute(o: Opts) -> Result<()> {
+/// The real forwards available to one sequence. A diagnostic can drive a
+/// stage that only consumes the prompt or only consumes fixed-row steps.
+struct Forwards {
+    chunk: Option<Forward>,
+    step: Option<Forward>,
+}
+
+impl Forwards {
+    fn select(
+        protocol: &Protocol,
+        cut: bool,
+        program: Option<&str>,
+        rows: Option<u64>,
+        prefill: Option<usize>,
+    ) -> Result<Self> {
+        let selected = program
+            .map(|name| {
+                protocol
+                    .forwards
+                    .iter()
+                    .find(|f| f.name == name)
+                    .with_context(|| format!("dump program `{name}` is not a protocol forward"))
+            })
+            .transpose()?;
+        let fixed = match selected {
+            Some(Forward { name, rows: Rows::Const(n), .. }) => {
+                ensure!(
+                    rows.is_none_or(|r| r == *n),
+                    "dump program `{name}` takes {n} rows, conflicting with --rows {}",
+                    rows.unwrap_or(*n)
+                );
+                Some(*n)
+            }
+            _ => rows.or_else(|| protocol.row_shapes().last().copied()),
+        };
+        let mut step = fixed
+            .map(|r| {
+                protocol.forward(1, Rows::Const(r)).cloned().with_context(|| {
+                    format!(
+                        "no program takes one sequence of {r} rows; the manifest declares rows {:?}",
+                        protocol.row_shapes()
+                    )
+                })
+            })
+            .transpose()?;
+        let chunk = protocol.chunk().cloned();
+        let host_scheduled =
+            chunk.as_ref().is_some_and(|f| f.emits.is_none()) && step.as_ref().is_some_and(|f| f.emits.is_none());
+        if program.is_none() {
+            ensure!(step.is_some(), "no fixed-row program takes the generated steps");
+            ensure!(chunk.is_some(), "no program takes a chunk of the prompt");
+        } else if prefill.is_some() {
+            ensure!(
+                host_scheduled,
+                "--prefill-tokens needs both a chunk and a fixed-row forward with no sampled outputs"
+            );
+        } else if host_scheduled {
+            ensure!(!cut, "this cut stage has both chunk and fixed-row forwards with no sampled output; specify --prefill-tokens to reproduce the upstream schedule");
+            if selected.is_some_and(|f| f.rows == Rows::Var) {
+                step = None;
+            }
+        }
+        Ok(Self { chunk, step })
+    }
+
+    fn prompt_rows(&self, tokens: usize, prefill: Option<usize>, target: Option<&str>) -> Result<usize> {
+        if let Some(n) = prefill {
+            ensure!(n <= tokens, "--prefill-tokens {n} exceeds the {tokens} supplied tokens");
+            if self.step.as_ref().is_some_and(|f| Some(f.name.as_str()) == target) {
+                ensure!(
+                    n < tokens,
+                    "--prefill-tokens {n} leaves no supplied token to drive the selected fixed-row forward"
+                );
+            }
+            return Ok(n);
+        }
+        Ok(match &self.chunk {
+            Some(f) => tokens - usize::from(self.step.is_some() && f.emits.is_none()),
+            None => 0,
+        })
+    }
+}
+
+/// A single sequence ready to generate, shared by normal execution and
+/// diagnostics that execute selected programs call by call.
+pub(super) struct Prepared {
+    pub(super) caller: Caller,
+    pub(super) prompt_ids: Vec<i64>,
+    pub(super) manifest_json: String,
+    pub(super) sampling: Sampling,
+    tokenizer: Option<tokenizers::Tokenizer>,
+    prompt: String,
+    steps: usize,
+    chunk: u64,
+    forwards: Forwards,
+    pub(super) prefill: usize,
+    limit: usize,
+    stop_tokens: Vec<i64>,
+}
+
+/// Check the manifest first, then the inputs of every prompt chunk required
+/// to reach the selected step. Both checks precede loading the device.
+pub(super) fn prepare<T>(
+    o: Opts,
+    check: impl FnOnce(&Verified, &Protocol) -> Result<T>,
+    check_chunks: impl FnOnce(&T, &str, u64) -> Result<()>,
+) -> Result<(Prepared, T)> {
     let manifest_json = std::fs::read_to_string(&o.inputs.manifest)
         .with_context(|| format!("reading manifest {}", o.inputs.manifest.display()))?;
     let t0 = Instant::now();
     let verified = Verified::from_json(&manifest_json)?;
+    let protocol =
+        if o.program.is_some() { Protocol::check_unsampled(&verified)? } else { Protocol::check(&verified)? };
+    let checked = check(&verified, &protocol)?;
+    let forwards = Forwards::select(&protocol, verified.cut.is_some(), o.program.as_deref(), o.rows, o.prefill_tokens)?;
+    let chunk = chunk_size(o.chunk, protocol.rows.max)?;
+    let samples_locally = o.program.is_none()
+        || forwards.chunk.as_ref().is_some_and(|f| f.emits.is_some())
+        || forwards.step.as_ref().is_some_and(|f| Some(&f.name) == o.program.as_ref() && f.emits.is_some());
+    ensure!(
+        !samples_locally || o.sampling.temperature <= 0.0 || protocol.samples(),
+        "a temperature of {} asks for a draw, but the manifest takes no sampling fills",
+        o.sampling.temperature
+    );
+    let paged = verified.states.values().any(|state| state.bytes_per_token > 0);
+    ensure!(
+        paged || protocol.fills.iter().all(|f| f.fill != Fill::Slot),
+        "the manifest requests physical slot IDs but has no paged state to lease"
+    );
+    if o.program.is_none() {
+        ensure!(
+            !o.inputs.stop_tokens.is_empty(),
+            "no stop tokens: no eos_token_id in the weights dir(s)' generation_config.json / config.json and no --stop-tokens"
+        );
+    }
+    let tokenizer = if o.prompt_ids.is_empty() || o.program.is_none() {
+        let path = o.inputs.tokenizer()?;
+        Some(tokenizers::Tokenizer::from_file(path).map_err(|e| anyhow::anyhow!("tokenizer {}: {e}", path.display()))?)
+    } else {
+        None
+    };
+    let prompt_ids = if o.prompt_ids.is_empty() {
+        tokenizer
+            .as_ref()
+            .expect("text prompts load their tokenizer")
+            .encode(o.prompt.as_str(), false)
+            .map_err(|e| anyhow::anyhow!("encode: {e}"))?
+            .get_ids()
+            .iter()
+            .map(|&u| i64::from(u))
+            .collect()
+    } else {
+        o.prompt_ids
+    };
+    ensure!(!prompt_ids.is_empty(), "empty prompt");
+    let prefill = forwards.prompt_rows(prompt_ids.len(), o.prefill_tokens, o.program.as_deref())?;
+    if prefill > 0 && forwards.step.as_ref().is_some_and(|step| Some(&step.name) == o.program.as_ref()) {
+        let forward = forwards.chunk.as_ref().expect("prompt rows require a chunk forward");
+        check_chunks(&checked, &forward.name, (prefill as u64).div_ceil(chunk))?;
+    }
+    info!("prompt: {} tokens {prompt_ids:?}", prompt_ids.len());
+    info!(
+        "protocol: prompt chunks {:?}, fixed-row steps {:?}, stop tokens {:?}",
+        forwards.chunk.as_ref().map(|f| &f.name),
+        forwards.step.as_ref().map(|f| &f.name),
+        o.inputs.stop_tokens
+    );
     // One sequence: its reach, unless told otherwise (a manifest without
     // paged state takes the runtime's fit).
     let capacity = o.capacity.or_else(|| kern_runtime::seq_capacity(&verified)).map(|tokens| Capacity {
@@ -306,129 +507,175 @@ fn execute(o: Opts) -> Result<()> {
     let n_weights = rt.buffer_sizes().iter().filter(|(_, k, _)| *k == BufferKind::Weight).count();
     info!("weights: {n_weights} buffers assembled from {} in {:?}", o.inputs.weights, t0.elapsed());
 
-    let tokenizer = tokenizers::Tokenizer::from_file(&o.tokenizer).map_err(|e| anyhow::anyhow!("tokenizer: {e}"))?;
-    info!("tokenizer {} · stop tokens {:?}", o.tokenizer.display(), o.inputs.stop_tokens);
-    let prompt_ids: Vec<i64> = if o.prompt_ids.is_empty() {
-        tokenizer
-            .encode(o.prompt.as_str(), false)
-            .map_err(|e| anyhow::anyhow!("encode: {e}"))?
-            .get_ids()
-            .iter()
-            .map(|&u| u as i64)
-            .collect()
-    } else {
-        o.prompt_ids.clone()
-    };
-    ensure!(!prompt_ids.is_empty(), "empty prompt");
-    info!("prompt: {} tokens {prompt_ids:?}", prompt_ids.len());
-
-    let mut caller = Caller::new(rt)?;
-    ensure!(
-        o.sampling.temperature <= 0.0 || caller.protocol.samples(),
-        "a temperature of {} asks for a draw, but the manifest takes no sampling fills",
-        o.sampling.temperature
-    );
+    let mut caller = Caller::with_protocol(rt, protocol)?;
     caller.sampling = o.sampling;
-    let rows = o.rows.or_else(|| caller.protocol.row_shapes().last().copied()).unwrap_or(1);
-    let step = caller.forward(Rows::Const(rows))?;
-    let chunk_f = caller.chunk_forward()?;
-    info!(
-        "protocol: prompt through `{}` (rows as fed{}), steps through `{}` ({rows} rows{}), fills {:?}",
-        chunk_f.name,
-        if chunk_f.emits.is_some() { ", emits a token" } else { "" },
-        step.name,
-        if step.count.is_some() { ", counted" } else { "" },
-        caller.protocol.fills.iter().map(|f| format!("{}={}", f.fill, f.name)).collect::<Vec<_>>()
-    );
-    ensure!(
-        prompt_ids.len() + rows as usize <= caller.limit(),
-        "prompt of {} tokens plus a {rows}-row step does not fit the sequence's {} token slots (raise --capacity)",
-        prompt_ids.len(),
-        caller.limit()
-    );
-
-    let chunk = chunk_size(o.chunk, caller.protocol.rows.max)?;
-    if let Some(dir) = &o.probe_dir {
-        return crate::probe::probe(&mut caller, &prompt_ids, dir, &o.probe_labels, chunk, &step, o.probe_steps);
-    }
-
-    let n_pre = caller.prefill_len(prompt_ids.len())?;
-    let mut generated: Vec<i64> = Vec::new();
-    if n_pre > 0 {
-        let t = Instant::now();
-        let first = caller.prefill(&prompt_ids[..n_pre], chunk)?;
-        let dt = t.elapsed();
-        let pos = caller.pos;
-        let n_chunks = (pos as u64).div_ceil(chunk);
-        info!(
-            "prefill: {pos} tokens in {n_chunks} chunk(s) of <= {chunk} ({dt:?}, {:.0} tok/s{})",
-            pos as f64 / dt.as_secs_f64(),
-            if first.is_some() { ", emits the first token" } else { "" }
+    // A cut stage with only fixed or per-sequence state holds no physical
+    // pages. Its cursor is still bounded by the user's and protocol's limits.
+    let limit = if paged { caller.limit() } else { o.capacity.unwrap_or(u64::MAX) as usize };
+    let limit = limit.min(caller.protocol.context.as_ref().map_or(usize::MAX, |v| v.max as usize));
+    if o.program.is_none() {
+        let rows = forwards
+            .step
+            .as_ref()
+            .and_then(|f| match f.rows {
+                Rows::Const(rows) => Some(rows as usize),
+                Rows::Var => None,
+            })
+            .expect("generation selects a fixed-row step");
+        ensure!(
+            prompt_ids.len().saturating_add(rows) <= limit,
+            "prompt of {} tokens plus a {rows}-row step does not fit the sequence's {} token slots (raise --capacity)",
+            prompt_ids.len(),
+            limit
         );
-        if let Some(first) = first {
-            if o.inputs.stop_tokens.contains(&first) {
-                info!("stop token {first} at pos {pos}");
-                info!("generated ids: []");
-                println!("{}", o.prompt);
-                return Ok(());
-            }
-            generated.push(first);
-        }
     }
-
-    let mut decode_ns: u128 = 0;
-    let mut steps = 0u32;
-    let mut taken = 0usize;
-
-    'steps: while generated.len() < o.steps {
-        let pos = caller.pos as usize;
-        let tok = if pos < prompt_ids.len() { prompt_ids[pos] } else { *generated.last().unwrap() };
-        let vars = caller.stage_rows(tok, rows)?;
-        let t = Instant::now();
-        caller.rt.issue(&step.name, &vars)?;
-        caller.rt.synchronize()?;
-        let out = caller.emitted(&step)?;
-        ensure!(!out.is_empty(), "`{}` handed back no token; kern run steps through a forward that samples", step.name);
-        decode_ns += t.elapsed().as_nanos();
-        steps += 1;
-        caller.advance(out.len() as u64);
-        taken += out.len() - 1;
-        for next in out {
-            if o.inputs.stop_tokens.contains(&next) {
-                info!("stop token {next} at pos {}", caller.pos);
-                break 'steps;
-            }
-            generated.push(next);
-            if generated.len() >= o.steps {
-                break 'steps;
-            }
-        }
-        if caller.pos as usize + rows as usize > caller.limit() {
-            break;
-        }
-    }
-
-    let gen_u32: Vec<u32> = generated.iter().map(|&t| t as u32).collect();
-    let text = tokenizer.decode(&gen_u32, false).map_err(|e| anyhow::anyhow!("decode: {e}"))?;
-    info!("generated ids: {generated:?}");
-    info!(
-        "{} tokens generated in {steps} steps of {rows} rows, {:.2} ms/step ({:.1} tok/s{})",
-        generated.len(),
-        decode_ns as f64 / 1e6 / steps.max(1) as f64,
-        generated.len() as f64 * 1e9 / decode_ns.max(1) as f64,
-        if rows > 1 {
-            format!(
-                ", {:.2} tokens/step, {:.1}% of the {} drafted rows taken",
-                generated.len() as f64 / steps.max(1) as f64,
-                taken as f64 * 100.0 / (steps.max(1) as u64 * (rows - 1)) as f64,
-                rows - 1
-            )
-        } else {
-            String::new()
+    Ok((
+        Prepared {
+            caller,
+            prompt_ids,
+            manifest_json,
+            sampling: o.sampling,
+            tokenizer,
+            prompt: o.prompt,
+            steps: o.steps,
+            chunk,
+            forwards,
+            prefill,
+            limit,
+            stop_tokens: o.inputs.stop_tokens,
         },
-    );
-    println!("{}{}", o.prompt, text);
-    Ok(())
+        checked,
+    ))
+}
+
+impl Prepared {
+    /// Drive the real prompt and generated tokens, letting `execute` run
+    /// each staged program exactly once. After synchronizing, the callback
+    /// returns the emitted tokens to drive the next call or ends the run.
+    pub(super) fn drive(
+        &mut self,
+        mut execute: impl FnMut(&mut Caller, &Forward, &Vars, u64) -> Result<ControlFlow<(), Vec<i64>>>,
+    ) -> Result<Vec<i64>> {
+        let caller = &mut self.caller;
+        let mut generated = Vec::new();
+        let n_pre = self.prefill;
+        if let Some(forward) = self.forwards.chunk.as_ref().filter(|_| n_pre > 0) {
+            let t = Instant::now();
+            let mut first = None;
+            for (invocation, ids) in self.prompt_ids[..n_pre].chunks(self.chunk as usize).enumerate() {
+                ensure!(
+                    caller.pos as usize + ids.len() <= self.limit,
+                    "prompt chunk at {} exceeds the sequence limit of {} tokens",
+                    caller.pos,
+                    self.limit
+                );
+                let vars = caller.stage(ids)?;
+                let ControlFlow::Continue(out) = execute(caller, forward, &vars, invocation as u64)? else {
+                    return Ok(generated);
+                };
+                caller.advance(ids.len() as u64);
+                first = out.first().copied();
+            }
+            let dt = t.elapsed();
+            let pos = caller.pos;
+            let n_chunks = (pos as u64).div_ceil(self.chunk);
+            info!(
+                "prefill: {pos} tokens in {n_chunks} chunk(s) of <= {} ({dt:?}, {:.0} tok/s{})",
+                self.chunk,
+                pos as f64 / dt.as_secs_f64(),
+                if first.is_some() { ", emits the first token" } else { "" }
+            );
+            if let Some(first) = first {
+                if self.stop_tokens.contains(&first) {
+                    info!("stop token {first} at pos {pos}");
+                    return Ok(generated);
+                }
+                generated.push(first);
+            }
+        }
+
+        let Some(step) = &self.forwards.step else { return Ok(generated) };
+        let Rows::Const(rows) = step.rows else { unreachable!("fixed-row step") };
+        let mut decode_ns = 0;
+        let mut steps = 0u64;
+        let mut taken = 0;
+        loop {
+            let pos = caller.pos as usize;
+            if pos.saturating_add(rows as usize) > self.limit {
+                break;
+            }
+            let known = self.prompt_ids.get(pos);
+            let warming = pos + 1 < self.prompt_ids.len();
+            if !warming && generated.len() >= self.steps && (step.emits.is_some() || known.is_none()) {
+                break;
+            }
+            let tok = known
+                .or(generated.last())
+                .with_context(|| format!("no token available to drive `{}` at position {pos}", step.name))?;
+            let vars = caller.stage_rows(*tok, rows)?;
+            let t = Instant::now();
+            let ControlFlow::Continue(out) = execute(caller, step, &vars, steps)? else {
+                return Ok(generated);
+            };
+            decode_ns += t.elapsed().as_nanos();
+            steps += 1;
+            if warming {
+                ensure!(rows == 1,
+                    "cannot advance a {rows}-row `{}` round through supplied prompt tokens without a chunk forward; use a single anchor token", step.name);
+                // A decode-only manifest sees each prompt token exactly once.
+                // Its predictions cannot replace the remaining known inputs.
+                caller.advance(1);
+                continue;
+            }
+            ensure!(
+                !out.is_empty(),
+                "`{}` invocation {} at position {pos} handed back no token; no input is available for invocation {steps}",
+                step.name, steps - 1
+            );
+            caller.advance(out.len() as u64);
+            taken += out.len() - 1;
+            let stopped = accept(&mut generated, &out, &self.stop_tokens, self.steps);
+            if let ControlFlow::Break(Some(next)) = stopped {
+                info!("stop token {next} at pos {}", caller.pos);
+            }
+            if stopped.is_break() {
+                break;
+            }
+        }
+
+        info!(
+            "{} tokens generated in {steps} steps of {rows} rows, {:.2} ms/step ({:.1} tok/s{})",
+            generated.len(),
+            decode_ns as f64 / 1e6 / steps.max(1) as f64,
+            generated.len() as f64 * 1e9 / decode_ns.max(1) as f64,
+            if rows > 1 {
+                format!(
+                    ", {:.2} tokens/step, {:.1}% of the {} drafted rows taken",
+                    generated.len() as f64 / steps.max(1) as f64,
+                    taken as f64 * 100.0 / (steps.max(1) * (rows - 1)) as f64,
+                    rows - 1
+                )
+            } else {
+                String::new()
+            },
+        );
+        Ok(generated)
+    }
+}
+
+/// Stop ids are not generated text; a speculative round may hand back
+/// more tokens than the remaining budget allows.
+fn accept(generated: &mut Vec<i64>, out: &[i64], stop: &[i64], max: usize) -> ControlFlow<Option<i64>> {
+    for &next in out {
+        if stop.contains(&next) {
+            return ControlFlow::Break(Some(next));
+        }
+        generated.push(next);
+        if generated.len() >= max {
+            return ControlFlow::Break(None);
+        }
+    }
+    ControlFlow::Continue(())
 }
 
 /// The prefill chunk: the manifest's `tokens` bound, or the smaller one
@@ -438,5 +685,25 @@ fn chunk_size(asked: Option<u64>, max: u64) -> Result<u64> {
         None => Ok(max),
         Some(c) if (1..=max).contains(&c) => Ok(c),
         Some(c) => anyhow::bail!("--chunk {c}: the manifest's `tokens` bound is {max}; a chunk can only be smaller"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speculative_tokens_stop_at_the_first_eos_or_token_budget() {
+        let mut generated = vec![3];
+        let first = accept(&mut generated, &[4, 5], &[9], 8);
+        let second = accept(&mut generated, &[6, 9, 7], &[9], 8);
+        assert_eq!(
+            (generated, first, second),
+            (vec![3, 4, 5, 6], ControlFlow::Continue(()), ControlFlow::Break(Some(9)))
+        );
+
+        let mut generated = vec![3];
+        let stopped = accept(&mut generated, &[4, 5, 9], &[9], 3);
+        assert_eq!((generated, stopped), (vec![3, 4, 5], ControlFlow::Break(None)));
     }
 }

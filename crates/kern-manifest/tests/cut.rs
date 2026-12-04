@@ -267,6 +267,11 @@ fn a_paged_manifest_cuts_at_a_layer_into_stages_that_each_serve() {
     assert_eq!(three.len(), 3);
     Protocol::check_unsampled(&three[1]).unwrap_or_else(|e| panic!("{e}"));
     assert_ne!(three[0].cut.as_ref().map(|c| &c.id), head.cut.as_ref().map(|c| &c.id));
+
+    // The embedding alone indexes no group-shaped buffer. Its batch still
+    // has the original group axis when that first call is a whole stage.
+    let embedding = cut(&paged(), &[1]).unwrap();
+    assert_eq!(Protocol::check_unsampled(&embedding[0]).unwrap().groups, ph.groups);
 }
 
 #[test]

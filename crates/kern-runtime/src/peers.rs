@@ -173,6 +173,14 @@ impl Runtime {
         Ok(Mapped::new(device::import(&self.stream, self.gpu as i32, handle, what)?))
     }
 
+    /// Number of bytes transferred for a buffer at the current invocation's shape.
+    pub fn buffer_bytes_at(&self, name: &str, vars: &BTreeMap<String, u64>) -> Result<u64> {
+        let Some(b) = self.manifest.buffers.get(name) else {
+            bail!(Api, "no buffer `{name}`");
+        };
+        compile::shaped_bytes(&format!("buffer `{name}`"), &b.shape, b.dtype.bytes(), vars)
+    }
+
     /// Copy buffer `name`, as long as its shape is at `vars`, into `to`:
     /// another runtime's buffer of the same shape, mapped. On the compute
     /// stream, so it follows every launch issued before it and precedes
@@ -180,10 +188,7 @@ impl Runtime {
     /// when it has landed.
     pub fn push(&self, name: &str, vars: &BTreeMap<String, u64>, to: &Mapped) -> Result<()> {
         self.ctx.bind_to_thread()?;
-        let Some(b) = self.manifest.buffers.get(name) else {
-            bail!(Api, "no buffer `{name}`");
-        };
-        let bytes = compile::shaped_bytes(&format!("buffer `{name}`"), &b.shape, b.dtype.bytes(), vars)?;
+        let bytes = self.buffer_bytes_at(name, vars)?;
         if bytes > to.bytes() {
             bail!(Api, "buffer `{name}` is {bytes} bytes at these vars; the mapping it goes to holds {}", to.bytes());
         }
@@ -211,8 +216,7 @@ impl Runtime {
         let Some(twin) = self.landings.get(&(name.to_string(), slot)) else {
             bail!(Api, "buffer `{name}` has no landing {slot}");
         };
-        let b = &self.manifest.buffers[name];
-        let bytes = compile::shaped_bytes(&format!("buffer `{name}`"), &b.shape, b.dtype.bytes(), vars)?;
+        let bytes = self.buffer_bytes_at(name, vars)?;
         device::copy_1d(self.stream.cu_stream(), self.buffers[name].ptr, twin.ptr, bytes)
     }
 

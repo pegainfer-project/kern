@@ -29,5 +29,8 @@ tracing-subscriber.workspace = true
 vllm-chat.workspace = true
 vllm-text.workspace = true
 
+[dev-dependencies]
+cudarc.workspace = true
+
 [lints]
 workspace = true
