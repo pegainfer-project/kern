@@ -62,8 +62,14 @@ fn mxfp8_operands_land_the_product_scaled_by_each_block() {
         ]}]}}
     });
     let verified = Verified::from_json(&manifest.to_string()).unwrap();
-    let mut rt =
-        Runtime::load(&verified, None, 0, Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }), None).unwrap();
+    let mut rt = Runtime::load(
+        &verified,
+        &[] as &[&std::path::Path],
+        0,
+        Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }),
+        None,
+    )
+    .unwrap();
     // row i of a is one 1.0 at column 7i mod K, so out[i, n] = sa(i, b) sw(n, b) w[n, 7i mod K], b its block
     let col = |i: usize| i * 7 % K;
     let a: Vec<u8> = (0..M * K).map(|x| e4m3(if x % K == col(x / K) { 1.0 } else { 0.0 })).collect();

@@ -88,7 +88,7 @@ fn load(
     gpu: usize,
     topology: Option<&Topology>,
 ) -> kern_runtime::Result<Loaded> {
-    let mut rt = kern_runtime::Runtime::load(m, kernels, gpu, None, topology)?;
+    let mut rt = kern_runtime::Runtime::load(m, kernels.as_slice(), gpu, None, topology)?;
     rt.load_weights(&Safetensors::open(weights)?)?;
     Ok(Loaded(rt))
 }

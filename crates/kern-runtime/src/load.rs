@@ -29,7 +29,7 @@ use crate::{compile, cubin, derive, weights, Budget, Capacity, Error, Result, Ru
 use kern_pool::{page_unit, Pool};
 
 impl Runtime {
-    /// Load every `*.cubin` under `kernels_dir` and every registry ref the
+    /// Load every `*.cubin` under `kernels_dirs` and every registry ref the
     /// manifest names (a manifest of registry refs needs no directory),
     /// resolve ops, allocate all buffers and states, and lower every program.
     /// `capacity` sizes the pooled states ([`Capacity`]; a fixed-`bytes`
@@ -43,25 +43,26 @@ impl Runtime {
     /// is ignored.
     pub fn load(
         manifest: &Verified,
-        kernels_dir: Option<&std::path::Path>,
+        kernels_dirs: &[impl AsRef<std::path::Path>],
         gpu: usize,
         capacity: Option<Capacity>,
         topology: Option<&Topology>,
     ) -> Result<Runtime> {
-        Self::load_with_host_weights(manifest, kernels_dir, gpu, capacity, topology, &crate::HostWeights::new())
+        Self::load_with_host_weights(manifest, kernels_dirs, gpu, capacity, topology, &crate::HostWeights::new())
     }
 
     /// Load a rank using host weights shared within one checkpoint snapshot.
     /// All participating ranks must bind their weights before serving begins.
     pub fn load_with_host_weights(
         manifest: &Verified,
-        kernels_dir: Option<&std::path::Path>,
+        kernels_dirs: &[impl AsRef<std::path::Path>],
         gpu: usize,
         capacity: Option<Capacity>,
         topology: Option<&Topology>,
         host_weights: &crate::HostWeights,
     ) -> Result<Runtime> {
-        Self::load_from(manifest, kernels_dir, gpu, capacity, topology, host_weights, None)
+        let dirs: Vec<&std::path::Path> = kernels_dirs.iter().map(AsRef::as_ref).collect();
+        Self::load_from(manifest, &dirs, gpu, capacity, topology, host_weights, None)
     }
 
     /// Load a rank over the weights a runtime on the same device left
@@ -71,19 +72,20 @@ impl Runtime {
     /// checkpoint to both runtimes, as the same rank.
     pub fn load_over(
         manifest: &Verified,
-        kernels_dir: Option<&std::path::Path>,
+        kernels_dirs: &[impl AsRef<std::path::Path>],
         gpu: usize,
         capacity: Option<Capacity>,
         topology: Option<&Topology>,
         host_weights: &crate::HostWeights,
         resident: Resident,
     ) -> Result<Runtime> {
-        Self::load_from(manifest, kernels_dir, gpu, capacity, topology, host_weights, Some(resident))
+        let dirs: Vec<&std::path::Path> = kernels_dirs.iter().map(AsRef::as_ref).collect();
+        Self::load_from(manifest, &dirs, gpu, capacity, topology, host_weights, Some(resident))
     }
 
     fn load_from(
         manifest: &Verified,
-        kernels_dir: Option<&std::path::Path>,
+        kernels_dirs: &[&std::path::Path],
         gpu: usize,
         capacity: Option<Capacity>,
         topology: Option<&Topology>,
@@ -131,7 +133,7 @@ impl Runtime {
 
         let remote = cubin::fetch_registry_cubins(&manifest)?;
         let wanted: BTreeSet<String> = manifest.modules.values().map(|md| md.sha256.to_lowercase()).collect();
-        let modules = cubin::load_pinned_modules(kernels_dir, &remote, &wanted)?;
+        let modules = cubin::load_pinned_modules(kernels_dirs, &remote, &wanted)?;
 
         // Paged states are paged: every `index_into` one comes in `stride`
         // tokens per index (the KV block table's page). A capacity that is
@@ -207,7 +209,7 @@ impl Runtime {
         }
 
         // Op scratch is allocated here, at var max, like the buffers.
-        let resolved = compile::resolve_ops(&manifest, &modules, kernels_dir, &stream, &blt, &vars_max)?;
+        let resolved = compile::resolve_ops(&manifest, &modules, kernels_dirs, &stream, &blt, &vars_max)?;
 
         // Everything but the states is on the device now: what is left is
         // the states' to take (weights are bound into buffers already

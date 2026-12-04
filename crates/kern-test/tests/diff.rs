@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::Fixture;
-use kern_manifest::types::{Arg, Call};
+use kern_manifest::types::{Arg, Call, Launch, Module};
 use kern_test::diff::{align, diff, op_changes, Span};
 
 /// The alphabet: two unchanged ops and one changed op, each over two
@@ -144,6 +144,47 @@ fn op_changes_tell_interface_from_impl_from_presence() {
     assert_eq!(op_changes(&base, &added), BTreeMap::from([("scale_alt".to_string(), "added")]));
     assert_eq!(op_changes(&added, &base), BTreeMap::from([("scale_alt".to_string(), "removed")]));
     assert_eq!(op_changes(&base, &base), BTreeMap::new());
+}
+
+#[test]
+fn op_changes_catch_a_changed_module_sha256_even_when_impl_json_matches() {
+    let kernel = |module: &str, entry: &str| -> Launch {
+        serde_json::from_value(serde_json::json!({
+            "module": module,
+            "entry": entry,
+            "block": [128, 1, 1],
+            "grid": [1, 1, 1],
+        }))
+        .unwrap()
+    };
+    let mut base = (*Fixture::default().manifest()).clone();
+    base.modules.insert("scale_mod".into(), Module { source: "scale.cubin".into(), sha256: "a".repeat(64) });
+    base.modules.insert("mix_mod_1".into(), Module { source: "mix1.cubin".into(), sha256: "b".repeat(64) });
+    base.modules.insert("mix_mod_2".into(), Module { source: "mix2.cubin".into(), sha256: "c".repeat(64) });
+    base.ops.get_mut("scale").unwrap().imp.launches = vec![kernel("scale_mod", "scale_kern")];
+    base.ops.get_mut("mix").unwrap().imp.launches =
+        vec![kernel("mix_mod_1", "mix_part1"), kernel("mix_mod_2", "mix_part2")];
+
+    // Case-only difference in hex digest is the same artifact.
+    let mut upper = base.clone();
+    upper.modules.get_mut("scale_mod").unwrap().sha256 = "A".repeat(64);
+    assert_eq!(op_changes(&base, &upper), BTreeMap::new());
+
+    // Rebuilding `scale.cubin` in place (same module name, same entry) flags only `scale`.
+    let mut rebuilt = base.clone();
+    rebuilt.modules.get_mut("scale_mod").unwrap().sha256 = "f".repeat(64);
+    assert_eq!(op_changes(&base, &rebuilt), BTreeMap::from([("scale".to_string(), "impl")]));
+    let d = diff(&base, &rebuilt);
+    assert_eq!(d.spans.keys().cloned().collect::<Vec<_>>(), ["decode", "prefill"]);
+    assert_eq!(
+        d.programs.iter().map(|p| (p.program.as_str(), p.spans, p.calls, p.shared)).collect::<Vec<_>>(),
+        [("decode", 2, 6, 4), ("prefill", 2, 6, 4)]
+    );
+
+    // Changing only the second launch's module in a multi-launch op flags that op.
+    let mut multi = base.clone();
+    multi.modules.get_mut("mix_mod_2").unwrap().sha256 = "e".repeat(64);
+    assert_eq!(op_changes(&base, &multi), BTreeMap::from([("mix".to_string(), "impl")]));
 }
 
 #[test]

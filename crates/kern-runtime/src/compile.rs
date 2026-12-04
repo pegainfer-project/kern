@@ -329,7 +329,7 @@ pub(crate) fn shaped_bytes(
 pub(crate) fn resolve_ops(
     manifest: &Manifest,
     modules: &[LoadedModule],
-    kernels_dir: Option<&Path>,
+    kernels_dirs: &[&Path],
     stream: &Arc<CudaStream>,
     blt: &CudaBlasLT,
     vars_max: &BTreeMap<String, u64>,
@@ -387,7 +387,7 @@ pub(crate) fn resolve_ops(
             let md = &manifest.modules[&k.module];
             let sha = md.sha256.to_lowercase();
             if !modules.iter().any(|m| m.sha == sha) {
-                let dir = kernels_dir.map(|d| d.display().to_string()).unwrap_or_else(|| "<no kernels dir>".into());
+                let dir = crate::cubin::fmt_dirs(kernels_dirs);
                 bail!(
                     KernelArtifact,
                     "op `{name}` launch #{li}: module `{}` ({} @{}) is not among the artifacts in {dir} — \

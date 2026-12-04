@@ -77,7 +77,7 @@ fn main() -> anyhow::Result<()> {
     }
     let kernels = std::env::temp_dir().join(format!("kern-program-io-{}", std::process::id()));
     stage_cubins(&cubins, &kernels);
-    let mut rt = Runtime::load(&m, Some(&kernels), gpu, None, Some(&Topology::default()))?;
+    let mut rt = Runtime::load(&m, &[&kernels], gpu, None, Some(&Topology::default()))?;
     rt.load_weights(&kern_runtime::Safetensors::open(&weights)?)?;
     for (name, path) in &ins {
         rt.write_input(name, &std::fs::read(path)?)?;

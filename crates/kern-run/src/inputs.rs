@@ -19,7 +19,7 @@ use crate::Weights;
 pub struct Given {
     pub manifest: Option<PathBuf>,
     pub reference: Option<PathBuf>,
-    pub kernels: Option<PathBuf>,
+    pub kernels: Vec<PathBuf>,
     pub weights: Vec<String>,
     pub tokenizer: Option<PathBuf>,
     pub stop_tokens: Vec<i64>,
@@ -32,8 +32,8 @@ pub struct Inputs {
     pub manifest: PathBuf,
     /// The manifest to compare against; only `kern test` needs one.
     pub reference: Option<PathBuf>,
-    /// The local artifacts directory; a manifest of registry refs needs none.
-    pub kernels: Option<PathBuf>,
+    /// Local artifact directories; a manifest of registry refs needs none.
+    pub kernels: Vec<PathBuf>,
     pub weights: Weights,
     /// The flag, the target's, else the first checkpoint's own.
     pub tokenizer: Option<PathBuf>,
@@ -50,10 +50,14 @@ impl Inputs {
         };
         let weights = Weights::parse(&entries)?;
         let ck = crate::checkpoint(&weights.dirs());
+        let kernels = match g.kernels.is_empty() {
+            true => t.and_then(|t| t.kernels.clone()).into_iter().collect(),
+            false => g.kernels,
+        };
         Ok(Inputs {
             manifest: g.manifest.or_else(|| t.map(|t| t.manifest.clone())).ok_or_else(|| need(cfg, "manifest"))?,
             reference: g.reference.or_else(|| t.and_then(|t| t.reference.clone())),
-            kernels: g.kernels.or_else(|| t.and_then(|t| t.kernels.clone())),
+            kernels,
             tokenizer: g.tokenizer.or_else(|| t.and_then(|t| t.tokenizer.clone())).or(ck.tokenizer),
             stop_tokens: once_each(ck.stop_tokens.into_iter().chain(g.stop_tokens)),
             gpu: g.gpu.or_else(|| cfg.and_then(|c| c.gpu)).unwrap_or(0),

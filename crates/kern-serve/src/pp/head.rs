@@ -388,7 +388,7 @@ fn load(m: Verified, weights: &Weights, h: Head, notes: mpsc::Sender<Note>) -> R
         (c, None) => c,
     };
     let slots = h.slots;
-    let mut rt = Runtime::load(&m, h.kernels.as_deref(), h.gpu, Some(Capacity { tokens, slots, landings: 0 }), None)?;
+    let mut rt = Runtime::load(&m, h.kernels.as_slice(), h.gpu, Some(Capacity { tokens, slots, landings: 0 }), None)?;
     rt.set_eager(h.eager);
     weights.bind(&mut rt)?;
     let p = Protocol::check_unsampled(&rt.manifest)?;

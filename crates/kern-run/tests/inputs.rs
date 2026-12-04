@@ -44,7 +44,7 @@ fn the_target_gives_what_no_flag_did() {
     assert_eq!((&i.manifest, &i.reference), (&root.join("b.json"), &Some(root.join("a.json"))));
     assert_eq!(
         (&i.kernels, &i.weights),
-        (&Some(root.join("cubins")), &Weights::parse(&[root.join("ckpt").display().to_string()]).unwrap())
+        (&vec![root.join("cubins")], &Weights::parse(&[root.join("ckpt").display().to_string()]).unwrap())
     );
     // nothing named a tokenizer or a stop token: the checkpoint's own
     assert_eq!((i.tokenizer.clone(), i.stop_tokens.clone()), (Some(root.join("ckpt/tokenizer.json")), vec![11, 13]));
@@ -59,7 +59,7 @@ fn a_flag_beats_the_target_and_the_checkpoint() {
         &root,
         Given {
             manifest: Some("/m.json".into()),
-            kernels: Some("/k".into()),
+            kernels: vec!["/k1".into(), "/k2".into()],
             weights: vec![root.join("ckpt").display().to_string()],
             tokenizer: Some("/tok.json".into()),
             stop_tokens: vec![13, 7],
@@ -67,7 +67,10 @@ fn a_flag_beats_the_target_and_the_checkpoint() {
             ..Default::default()
         },
     );
-    assert_eq!((&i.manifest, &i.kernels, i.gpu), (&PathBuf::from("/m.json"), &Some(PathBuf::from("/k")), 1));
+    assert_eq!(
+        (&i.manifest, &i.kernels, i.gpu),
+        (&PathBuf::from("/m.json"), &vec![PathBuf::from("/k1"), PathBuf::from("/k2")], 1)
+    );
     assert_eq!(i.tokenizer, Some(PathBuf::from("/tok.json")));
     // the checkpoint's ids first, then the flag's, each once
     assert_eq!(i.stop_tokens, vec![11, 13, 7]);

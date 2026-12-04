@@ -112,7 +112,7 @@ fn main() {
         trace::start().unwrap();
     }
     let capacity = Capacity { tokens: Some(1), slots: 1, landings: 0 };
-    let mut rt = Runtime::load(&verified, Some(&kernels), gpu, Some(capacity), None).unwrap();
+    let mut rt = Runtime::load(&verified, &[&kernels], gpu, Some(capacity), None).unwrap();
     let x =
         |run: usize| -> Vec<u8> { (0..N).flat_map(|i| (i as f32 * 0.25 - 7.0 + run as f32).to_le_bytes()).collect() };
     let bf16 = |n: usize, seed: u32| -> Vec<u8> {

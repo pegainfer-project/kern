@@ -70,7 +70,7 @@ fn output(rt: &Runtime, stride: usize) -> Vec<f32> {
 }
 
 fn check_gemm(stride: Option<usize>) {
-    let mut rt = Runtime::load(&manifest(stride), None, 0, None, None).unwrap();
+    let mut rt = Runtime::load(&manifest(stride), &[] as &[&std::path::Path], 0, None, None).unwrap();
     rt.write_input("a", &bf16_bytes((0..M * K).map(|i| av(i / K, i % K)))).unwrap();
     rt.write_input("w", &bf16_bytes((0..N * K).map(|i| wv(i / K, i % K)))).unwrap();
     let stride = stride.unwrap_or(N);
@@ -105,7 +105,7 @@ fn f32_result_accepts_a_padded_row_stride() {
 #[ignore = "requires a CUDA GPU"]
 fn the_runtime_loads_no_libcublas() {
     // Runtime construction used to create a classic handle even without a GEMM.
-    let _rt = Runtime::load(&manifest(None), None, 0, None, None).unwrap();
+    let _rt = Runtime::load(&manifest(None), &[] as &[&std::path::Path], 0, None, None).unwrap();
     let maps = std::fs::read_to_string("/proc/self/maps").expect("read Linux process mappings");
     let loaded: Vec<_> = maps.lines().filter(|line| line.contains("/libcublas.so")).collect();
     assert!(loaded.is_empty(), "libcublas is in this process: {loaded:?}");

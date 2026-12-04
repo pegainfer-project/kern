@@ -367,7 +367,7 @@ fn main() {
         let topo = Topology::one("w", rank as u64, world as u64);
         let mut rt = Runtime::load(
             &verified,
-            Some(&kernels),
+            &[&kernels],
             gpu,
             Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }),
             Some(&topo),
