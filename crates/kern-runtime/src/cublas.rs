@@ -433,14 +433,38 @@ pub(crate) fn gemm_fp8_tn(
     let lt = |e: cublaslt::result::CublasError, what: &str| {
         Error::Cuda(format!("cublasLt fp8 {what} (m={m} n={n} k={k}, {scale:?} scales): {e:?}"))
     };
+    struct Fp8Described {
+        desc: cublaslt::sys::cublasLtMatmulDesc_t,
+        layouts: [cublaslt::sys::cublasLtMatrixLayout_t; 3],
+        pref: cublaslt::sys::cublasLtMatmulPreference_t,
+    }
+    impl Drop for Fp8Described {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.pref.is_null() {
+                    let _ = result::destroy_matmul_pref(self.pref);
+                }
+                if !self.desc.is_null() {
+                    let _ = result::destroy_matmul_desc(self.desc);
+                }
+                for l in self.layouts {
+                    if !l.is_null() {
+                        let _ = result::destroy_matrix_layout(l);
+                    }
+                }
+            }
+        }
+    }
     unsafe {
-        let a_layout = result::create_matrix_layout(e4m3, k, n, k as i64).map_err(|e| lt(e, "layout"))?;
-        let b_layout = result::create_matrix_layout(e4m3, k, m, k as i64).map_err(|e| lt(e, "layout"))?;
-        let c_layout = result::create_matrix_layout(cd, n, m, ldc as i64).map_err(|e| lt(e, "layout"))?;
-        let desc = result::create_matmul_desc(cublasComputeType_t::CUBLAS_COMPUTE_32F, cudaDataType::CUDA_R_32F)
+        let mut d =
+            Fp8Described { desc: std::ptr::null_mut(), layouts: [std::ptr::null_mut(); 3], pref: std::ptr::null_mut() };
+        d.layouts[0] = result::create_matrix_layout(e4m3, k, n, k as i64).map_err(|e| lt(e, "layout"))?;
+        d.layouts[1] = result::create_matrix_layout(e4m3, k, m, k as i64).map_err(|e| lt(e, "layout"))?;
+        d.layouts[2] = result::create_matrix_layout(cd, n, m, ldc as i64).map_err(|e| lt(e, "layout"))?;
+        d.desc = result::create_matmul_desc(cublasComputeType_t::CUBLAS_COMPUTE_32F, cudaDataType::CUDA_R_32F)
             .map_err(|e| lt(e, "desc"))?;
         let set = |attr: Attr, v: *const c_void, size: usize| {
-            result::set_matmul_desc_attribute(desc, attr, v, size).map_err(|e| lt(e, "attribute"))
+            result::set_matmul_desc_attribute(d.desc, attr, v, size).map_err(|e| lt(e, "attribute"))
         };
         let (t, nt) = (cublas::sys::cublasOperation_t::CUBLAS_OP_T, cublas::sys::cublasOperation_t::CUBLAS_OP_N);
         set(Attr::CUBLASLT_MATMUL_DESC_TRANSA, &t as *const _ as *const c_void, 4)?;
@@ -453,43 +477,44 @@ pub(crate) fn gemm_fp8_tn(
         let (sa, sw) = (a_scale.val as *const c_void, w_scale.val as *const c_void);
         set(Attr::CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &sw as *const _ as *const c_void, 8)?;
         set(Attr::CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &sa as *const _ as *const c_void, 8)?;
-        let pref = result::create_matmul_pref().map_err(|e| lt(e, "preference"))?;
+        d.pref = result::create_matmul_pref().map_err(|e| lt(e, "preference"))?;
         let ws_size = Workspace::BYTES;
         result::set_matmul_pref_attribute(
-            pref,
+            d.pref,
             cublaslt::sys::cublasLtMatmulPreferenceAttributes_t::CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
             &ws_size as *const _ as *const c_void,
             std::mem::size_of::<usize>(),
         )
         .map_err(|e| lt(e, "preference"))?;
-        let heuristic =
-            result::get_matmul_algo_heuristic(*blt.handle(), desc, a_layout, b_layout, c_layout, c_layout, pref)
-                .map_err(|e| lt(e, "heuristic"))?;
-        let (alpha, beta) = (1.0f32, 0.0f32);
-        let r = result::matmul(
+        let heuristic = result::get_matmul_algo_heuristic(
             *blt.handle(),
-            desc,
+            d.desc,
+            d.layouts[0],
+            d.layouts[1],
+            d.layouts[2],
+            d.layouts[2],
+            d.pref,
+        )
+        .map_err(|e| lt(e, "heuristic"))?;
+        let (alpha, beta) = (1.0f32, 0.0f32);
+        result::matmul(
+            *blt.handle(),
+            d.desc,
             &alpha as *const _ as *const c_void,
             &beta as *const _ as *const c_void,
             w.val as *const c_void,
-            a_layout,
+            d.layouts[0],
             a.val as *const c_void,
-            b_layout,
+            d.layouts[1],
             c.val as *const c_void,
-            c_layout,
+            d.layouts[2],
             c.val as *mut c_void,
-            c_layout,
+            d.layouts[2],
             &heuristic.algo,
             ws.ws as *mut c_void,
             ws_size,
             stream.cu_stream() as *mut _,
         )
-        .map_err(|e| lt(e, "matmul"));
-        let _ = result::destroy_matmul_pref(pref);
-        let _ = result::destroy_matmul_desc(desc);
-        for l in [a_layout, b_layout, c_layout] {
-            let _ = result::destroy_matrix_layout(l);
-        }
-        r
+        .map_err(|e| lt(e, "matmul"))
     }
 }

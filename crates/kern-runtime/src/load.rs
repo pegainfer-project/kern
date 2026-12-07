@@ -286,6 +286,7 @@ impl Runtime {
             stage,
         };
 
+        let joins = [join_event()?, join_event()?];
         let provision = Provision { tokens: pool.pages() as u64 * page, seq_slots: pool.slots() as u64 };
         let rt = Runtime {
             host_weights_ready: !manifest.buffers.values().any(|b| b.placement == Placement::Host),
@@ -308,7 +309,7 @@ impl Runtime {
             programs,
             ops: resolved,
             resolution,
-            n_modules: modules.len(),
+            modules: modules.into_iter().map(cubin::LoadedModule::into_raw).collect(),
             graphs: BTreeMap::new(),
             traced: BTreeMap::new(),
             kv: std::sync::atomic::AtomicU64::new(crate::trace::NO_KV),
@@ -321,7 +322,7 @@ impl Runtime {
             imports: Vec::new(),
             landings,
             compare: Default::default(),
-            joins: [join_event()?, join_event()?],
+            joins,
             derivation: Some(derivation),
         };
         rt.stream.synchronize()?;
