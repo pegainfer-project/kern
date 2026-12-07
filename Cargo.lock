@@ -860,16 +860,6 @@ dependencies = [
 
 [[package]]
 name = "darling"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25ae13da2f202d56bd7f91c25fba009e7717a1e4a1cc98a76d844b65ae912e9d"
-dependencies = [
- "darling_core 0.23.0",
- "darling_macro 0.23.0",
-]
-
-[[package]]
-name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
@@ -885,19 +875,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
 dependencies = [
  "fnv",
- "ident_case",
- "proc-macro2",
- "quote",
- "strsim",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_core"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9865a50f7c335f53564bb694ef660825eb8610e0a53d3e11bf1b0d3df31e03b0"
-dependencies = [
  "ident_case",
  "proc-macro2",
  "quote",
@@ -925,17 +902,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
 dependencies = [
  "darling_core 0.20.11",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_macro"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac3984ec7bd6cfa798e62b4a642426a5be0e68f9401cfc2a01e3fa9ea2fcdb8d"
-dependencies = [
- "darling_core 0.23.0",
  "quote",
  "syn 2.0.119",
 ]
@@ -1050,6 +1016,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "crypto-common 0.1.7",
+ "subtle",
 ]
 
 [[package]]
@@ -1644,6 +1611,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1993,7 +1969,7 @@ dependencies = [
 [[package]]
 name = "infront-engine"
 version = "0.1.0"
-source = "git+https://github.com/pegainfer-project/infront?rev=ef3ff7b93493ca3817dc6c132a7f55f8424238b4#ef3ff7b93493ca3817dc6c132a7f55f8424238b4"
+source = "git+https://github.com/pegainfer-project/infront?rev=dc9626c02ef80554390860d4dc205a69d4a56d19#dc9626c02ef80554390860d4dc205a69d4a56d19"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -2006,7 +1982,7 @@ dependencies = [
 [[package]]
 name = "infront-vllm"
 version = "0.1.0"
-source = "git+https://github.com/pegainfer-project/infront?rev=ef3ff7b93493ca3817dc6c132a7f55f8424238b4#ef3ff7b93493ca3817dc6c132a7f55f8424238b4"
+source = "git+https://github.com/pegainfer-project/infront?rev=dc9626c02ef80554390860d4dc205a69d4a56d19#dc9626c02ef80554390860d4dc205a69d4a56d19"
 dependencies = [
  "anyhow",
  "axum",
@@ -2138,6 +2114,16 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "json5"
+version = "1.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c1d229cedc4e210dd2e2a6cdc59e36ce28e7338fb69367d0d2566e26de7d599"
+dependencies = [
+ "serde",
+ "ucd-trie",
 ]
 
 [[package]]
@@ -2336,7 +2322,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 [[package]]
 name = "llm-multimodal"
 version = "1.16.0"
-source = "git+https://github.com/smg-project/smg?rev=2787f7cde21e0a2511f481994d731c98109020af#2787f7cde21e0a2511f481994d731c98109020af"
+source = "git+https://github.com/smg-project/smg?rev=f23bf087be275375580718c57067d5ad5e66fc49#f23bf087be275375580718c57067d5ad5e66fc49"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2493,6 +2479,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "memo-map"
@@ -2861,24 +2856,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
-name = "oss-harmony"
-version = "0.0.11"
-source = "git+https://github.com/oss-harmony/harmony?tag=v0.0.11#76e849426cc092f84509e31a17027755f67d662a"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bstr",
- "fancy-regex 0.13.0",
- "rustc-hash 1.1.0",
- "serde",
- "serde_json",
- "serde_with",
- "sha2 0.10.9",
- "thiserror",
- "zstd 0.13.3",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2931,7 +2908,7 @@ dependencies = [
  "seq-macro",
  "snap",
  "twox-hash",
- "zstd 0.14.0",
+ "zstd",
 ]
 
 [[package]]
@@ -3107,28 +3084,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
 dependencies = [
  "toml_edit",
-]
-
-[[package]]
-name = "proc-macro-error-attr3"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
-dependencies = [
- "proc-macro2",
- "quote",
-]
-
-[[package]]
-name = "proc-macro-error3"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
-dependencies = [
- "proc-macro-error-attr3",
- "proc-macro2",
- "quote",
- "syn 3.0.5",
 ]
 
 [[package]]
@@ -4243,7 +4198,6 @@ dependencies = [
  "lazy_static",
  "symphonia-bundle-flac",
  "symphonia-bundle-mp3",
- "symphonia-codec-aac",
  "symphonia-codec-adpcm",
  "symphonia-codec-alac",
  "symphonia-codec-pcm",
@@ -4277,18 +4231,6 @@ checksum = "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add"
 dependencies = [
  "lazy_static",
  "log",
- "symphonia-core",
-]
-
-[[package]]
-name = "symphonia-codec-aac"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
-dependencies = [
- "lazy_static",
- "log",
- "symphonia-common",
  "symphonia-core",
 ]
 
@@ -5155,6 +5097,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "ucd-trie"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
+
+[[package]]
 name = "unicase"
 version = "2.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5289,35 +5237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "validator"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43fb22e1a008ece370ce08a3e9e4447a910e92621bb49b85d6e48a45397e7cfa"
-dependencies = [
- "idna",
- "once_cell",
- "regex",
- "serde",
- "serde_derive",
- "serde_json",
- "url",
- "validator_derive",
-]
-
-[[package]]
-name = "validator_derive"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "240e4b81c20a1d6d50d1d7265c658dfbd204e8b9ac4d80f3c931f39462196335"
-dependencies = [
- "darling 0.23.0",
- "proc-macro-error3",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5338,26 +5257,26 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vllm-build-info"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 
 [[package]]
 name = "vllm-chat"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
- "anyhow",
  "asynk-strim-attr",
  "chrono",
  "easy-ext",
  "futures",
  "half",
  "image",
+ "indexmap 2.14.2",
  "itertools",
  "llm-multimodal",
+ "memchr",
  "minijinja",
  "minijinja-contrib",
  "ndarray",
- "oss-harmony",
  "reqwest 0.13.5",
  "serde",
  "serde-json-fmt",
@@ -5373,9 +5292,11 @@ dependencies = [
  "tracing-subscriber",
  "trait-set",
  "uuid",
+ "vllm-build-info",
  "vllm-engine-core-client",
  "vllm-llm",
  "vllm-metrics",
+ "vllm-mm-cache",
  "vllm-parser",
  "vllm-text",
  "vllm-tokenizer",
@@ -5386,7 +5307,7 @@ dependencies = [
 [[package]]
 name = "vllm-engine-core-client"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "arc-swap",
  "bytemuck",
@@ -5423,7 +5344,7 @@ dependencies = [
 [[package]]
 name = "vllm-llm"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "async-trait",
  "easy-ext",
@@ -5444,18 +5365,35 @@ dependencies = [
 [[package]]
 name = "vllm-metrics"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "itertools",
  "prometheus-client",
+ "rmpv",
  "serde",
  "serde_json",
+ "serde_with",
+]
+
+[[package]]
+name = "vllm-mm-cache"
+version = "0.1.0"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
+dependencies = [
+ "base64 0.22.1",
+ "parking_lot",
+ "rmp-serde",
+ "thiserror",
+ "tracing",
+ "uuid",
+ "vllm-engine-core-client",
+ "vllm-shm-object-storage",
 ]
 
 [[package]]
 name = "vllm-parser"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "auto_impl",
  "easy-ext",
@@ -5477,7 +5415,7 @@ dependencies = [
 [[package]]
 name = "vllm-proto"
 version = "0.7.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "prost",
  "prost-types",
@@ -5490,7 +5428,7 @@ dependencies = [
 [[package]]
 name = "vllm-server"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "anyhow",
  "asynk-strim-attr",
@@ -5508,11 +5446,13 @@ dependencies = [
  "libc",
  "llm-multimodal",
  "openssl",
+ "paste",
  "prost",
  "prost-types",
  "rmp-serde",
  "rmpv",
  "serde",
+ "serde-json-fmt",
  "serde_json",
  "serde_path_to_error",
  "serde_with",
@@ -5534,20 +5474,36 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "validator",
  "vllm-build-info",
  "vllm-chat",
  "vllm-engine-core-client",
  "vllm-llm",
  "vllm-metrics",
+ "vllm-mm-cache",
  "vllm-proto",
  "vllm-text",
+ "vllm-tracing",
+]
+
+[[package]]
+name = "vllm-shm-object-storage"
+version = "0.1.0"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
+dependencies = [
+ "hmac",
+ "memmap2",
+ "rand 0.9.5",
+ "rustix",
+ "sha2 0.10.9",
+ "thiserror",
+ "thiserror-ext",
+ "tracing",
 ]
 
 [[package]]
 name = "vllm-text"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "anyhow",
  "asynk-strim-attr",
@@ -5563,6 +5519,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "thiserror-ext",
+ "tokio",
  "tracing",
  "trait-set",
  "vllm-engine-core-client",
@@ -5574,10 +5531,11 @@ dependencies = [
 [[package]]
 name = "vllm-tokenizer"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "base64 0.22.1",
  "fastokens",
+ "json5",
  "riptoken",
  "rustc-hash 1.1.0",
  "serde",
@@ -5594,7 +5552,7 @@ dependencies = [
 [[package]]
 name = "vllm-tracing"
 version = "0.1.0"
-source = "git+https://github.com/vllm-project/vllm.git?rev=0bf9c07376a4091627e6cb50dd85464361db452c#0bf9c07376a4091627e6cb50dd85464361db452c"
+source = "git+https://github.com/vllm-project/vllm.git?rev=6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2#6e6d799e0a9345a298d10ce4d6cddb8fd3e9aff2"
 dependencies = [
  "indexmap 2.14.2",
  "serde",
@@ -5939,9 +5897,9 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xgrammar-structural-tag"
-version = "0.5.0+xgrammar.0.2.9.8f9a127"
+version = "0.5.1+xgrammar.0.2.9.8f9a127"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb1c580c3b8ce497447f7cf3a65307226a4be44c84e649b111cdf5d2b19015e4"
+checksum = "eb2effb19b17113cf4dd76e2a0650d17d865bbef8f9512b50d922fa39716baf3"
 dependencies = [
  "auto_impl",
  "serde",
@@ -6091,29 +6049,11 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
-dependencies = [
- "zstd-safe 7.3.0",
-]
-
-[[package]]
-name = "zstd"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf06bd8162af0734b344780deb55b42a2429ae430870d13fcc12f238e880fe6e"
 dependencies = [
- "zstd-safe 8.0.0",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "7.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64d80649ab6db9d9f6f9c80a40becd948eda4714a0a5ac8c4d157a32231c7882"
-dependencies = [
- "zstd-sys",
+ "zstd-safe",
 ]
 
 [[package]]
