@@ -168,3 +168,79 @@ fn occupied_output_is_preserved_before_manifest_or_gpu_loading() {
         (b"keep this".to_vec(), 1)
     );
 }
+
+#[test]
+fn unreached_chunk_invocations_fail_before_gpu_loading() {
+    let mut dual = fixture();
+    dual["vars"]["rows"]["max"] = json!(8);
+    dual["programs"]["chunk"] = json!({
+        "batch": {"groups": 1, "rows": "rows"},
+        "calls": [
+            {"label": "prepare", "op": "emit", "args": [{"buf": "input"}, {"buf": "output"}, {"state": "cache"}]}
+        ]
+    });
+    let mut cut_head = dual.clone();
+    cut_head["cut"] = json!({"id": "0000000000000000", "stage": 0, "stages": 2});
+    cut_head["buffers"]["output"].as_object_mut().unwrap().remove("fill");
+
+    for (manifest, args) in [
+        (
+            &dual,
+            &[
+                "--program",
+                "chunk",
+                "--invocation",
+                "2",
+                "--call-label",
+                "prepare",
+                "--prompt-ids",
+                "1,2,3,4",
+                "--chunk",
+                "2",
+            ][..],
+        ),
+        (
+            &cut_head,
+            &[
+                "--program",
+                "chunk",
+                "--invocation",
+                "2",
+                "--call-label",
+                "prepare",
+                "--prefill-tokens",
+                "3",
+                "--prompt-ids",
+                "1,2,3,4,5",
+                "--chunk",
+                "2",
+            ][..],
+        ),
+        (
+            &cut_head,
+            &[
+                "--program",
+                "chunk",
+                "--invocation",
+                "0",
+                "--call-label",
+                "prepare",
+                "--prefill-tokens",
+                "0",
+                "--prompt-ids",
+                "1,2,3",
+                "--chunk",
+                "2",
+            ][..],
+        ),
+    ] {
+        let temp = Temp::new();
+        let text = serde_json::to_string(manifest).unwrap();
+        verify(Manifest::from_json(&text).unwrap()).unwrap_or_else(|e| panic!("fixture does not verify: {e}"));
+        fs::write(temp.0.join("manifest.json"), text).unwrap();
+        let output = temp.command().args(args).args(["--out", "out"]).output().unwrap();
+        assert!(output.stdout.is_empty());
+        rejected(output, 1, "was not reached");
+        assert!(!temp.out().exists());
+    }
+}

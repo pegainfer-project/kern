@@ -96,7 +96,7 @@ pub fn run(o: DumpOpts, cfg: Option<&Config>, target: Option<&Target>) -> Result
             o.out.display()
         );
     }
-    let opts = o.sequence.resolve_dump(cfg, target, &selection.program, o.prefill_tokens)?;
+    let opts = o.sequence.resolve_dump(cfg, target, &selection.program, selection.invocation, o.prefill_tokens)?;
     let (mut ready, (plan, stage_inputs)) = run::prepare(
         opts,
         |manifest, protocol| {

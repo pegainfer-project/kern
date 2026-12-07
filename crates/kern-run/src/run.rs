@@ -133,6 +133,7 @@ pub struct RunOpts {
 pub(super) struct Opts {
     inputs: Inputs,
     program: Option<String>,
+    invocation: Option<u64>,
     prefill_tokens: Option<usize>,
     prompt: String,
     prompt_ids: Vec<i64>,
@@ -152,6 +153,7 @@ impl SequenceOpts {
         cfg: Option<&Config>,
         t: Option<&Target>,
         program: &str,
+        invocation: u64,
         prefill_tokens: Option<usize>,
     ) -> Result<Opts> {
         ensure!(
@@ -160,6 +162,7 @@ impl SequenceOpts {
         );
         let mut opts = self.resolve(cfg, t)?;
         opts.program = Some(program.to_owned());
+        opts.invocation = Some(invocation);
         opts.prefill_tokens = prefill_tokens;
         Ok(opts)
     }
@@ -177,6 +180,7 @@ impl SequenceOpts {
         let inputs = Inputs::resolve(given, cfg, t)?;
         Ok(Opts {
             program: None,
+            invocation: None,
             prefill_tokens: None,
             prompt: self
                 .prompt
@@ -438,7 +442,8 @@ pub(super) fn prepare<T>(
     let protocol =
         if o.program.is_some() { Protocol::check_unsampled(&verified)? } else { Protocol::check(&verified)? };
     let checked = check(&verified, &protocol)?;
-    let forwards = Forwards::select(&protocol, verified.cut.is_some(), o.program.as_deref(), o.rows, o.prefill_tokens)?;
+    let mut forwards =
+        Forwards::select(&protocol, verified.cut.is_some(), o.program.as_deref(), o.rows, o.prefill_tokens)?;
     let chunk = chunk_size(o.chunk, protocol.rows.max)?;
     let samples_locally = o.program.is_none()
         || forwards.chunk.as_ref().is_some_and(|f| f.emits.is_some())
@@ -480,9 +485,19 @@ pub(super) fn prepare<T>(
     };
     ensure!(!prompt_ids.is_empty(), "empty prompt");
     let prefill = forwards.prompt_rows(prompt_ids.len(), o.prefill_tokens, o.program.as_deref())?;
-    if prefill > 0 && forwards.step.as_ref().is_some_and(|step| Some(&step.name) == o.program.as_ref()) {
+    let chunk_invocations = (prefill as u64).div_ceil(chunk);
+    if let Some(chunk_forward) = forwards.chunk.as_ref().filter(|f| Some(&f.name) == o.program.as_ref()) {
+        if let Some(invocation) = o.invocation {
+            ensure!(
+                invocation < chunk_invocations,
+                "dump program `{}` invocation {invocation} was not reached: {prefill} prompt token(s) at chunk size {chunk} run {chunk_invocations} invocation(s)",
+                chunk_forward.name
+            );
+        }
+        forwards.step = None;
+    } else if prefill > 0 && forwards.step.as_ref().is_some_and(|step| Some(&step.name) == o.program.as_ref()) {
         let forward = forwards.chunk.as_ref().expect("prompt rows require a chunk forward");
-        check_chunks(&checked, &forward.name, (prefill as u64).div_ceil(chunk))?;
+        check_chunks(&checked, &forward.name, chunk_invocations)?;
     }
     info!("prompt: {} tokens {prompt_ids:?}", prompt_ids.len());
     info!(
