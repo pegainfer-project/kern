@@ -149,7 +149,7 @@ impl Fixture {
     fn runtime(&self) -> Result<Runtime> {
         let mut rt = Runtime::load(
             &self.verified,
-            Some(&self.temp.0),
+            std::slice::from_ref(&self.temp.0),
             self.gpu,
             Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }),
             None,
