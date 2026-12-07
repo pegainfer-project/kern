@@ -215,6 +215,13 @@ pub(crate) struct Lanes {
 }
 
 impl Lanes {
+    /// Wait for every side lane's stream.
+    pub(crate) fn synchronize(&self) {
+        for lane in &self.side {
+            let _ = lane.stream.synchronize();
+        }
+    }
+
     /// Streams and handles for lanes `1..=count` and events for `0..=count`.
     /// A manifest without side lanes needs neither.
     pub(crate) fn new(ctx: &Arc<CudaContext>, count: usize) -> Result<Lanes> {

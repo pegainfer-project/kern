@@ -226,8 +226,9 @@ impl Drop for Runtime {
         for exec in self.graphs.values() {
             unsafe { sys::cuGraphExecDestroy(*exec) };
         }
-        // Nothing on the stream may still touch a state when it is unmapped.
+        // Nothing on any lane may still touch a state or a module when it goes.
         let _ = self.stream.synchronize();
+        self.lanes.synchronize();
         for ev in self.joins {
             unsafe { sys::cuEventDestroy_v2(ev) };
         }
