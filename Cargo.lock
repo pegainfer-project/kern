@@ -2166,6 +2166,7 @@ dependencies = [
  "anyhow",
  "arrow-array",
  "clap",
+ "cudarc",
  "hex",
  "kern-manifest",
  "kern-pool",

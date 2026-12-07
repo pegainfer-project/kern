@@ -1142,8 +1142,12 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             errs.push(format!("state `{name}` is never used by any program"));
         }
     }
-    for name in m.vars.keys() {
-        if !used_vars.contains(name) {
+    let cut_batch = m.cut.is_some() && m.programs.values().any(|p| p.batch.is_some());
+    for (name, var) in &m.vars {
+        // A cut keeps the original batch's axes for staging even on a
+        // slice that never passes the row or group count to a kernel.
+        let stage_axis = cut_batch && matches!(var.axis, Some(VarAxis::Rows | VarAxis::Groups));
+        if !used_vars.contains(name) && !stage_axis {
             errs.push(format!("var `{name}` is never used"));
         }
     }
