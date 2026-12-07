@@ -457,7 +457,7 @@ impl Runtime {
         };
         self.require_peers()?;
         self.require_nccl()?;
-        let vars = Dense::check(&self.manifest, vars, &prog.vars)?;
+        let vars = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         self.ctx.bind_to_thread()?;
         if !trace::on() {
             return self.replay(prog, &vars);
@@ -491,7 +491,7 @@ impl Runtime {
         let Some(prog) = self.programs.get(program) else {
             bail!(Api, "no program `{program}`");
         };
-        let vars = Dense::check(&self.manifest, vars, &prog.vars)?;
+        let vars = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         let (exec, kernels) = self.record(prog, &vars)?;
         if trace::on() {
             self.traced.insert((program.to_string(), vars.clone()), kernels.into());
@@ -601,7 +601,7 @@ impl Runtime {
     pub fn is_captured(&self, program: &str, vars: &BTreeMap<String, u64>) -> bool {
         self.programs
             .get(program)
-            .and_then(|prog| Dense::check(&self.manifest, vars, &prog.vars).ok())
+            .and_then(|prog| Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups).ok())
             .is_some_and(|vars| self.graphs.contains_key(&(program.to_string(), vars)))
     }
 
@@ -611,7 +611,7 @@ impl Runtime {
         let Some(prog) = self.programs.get(program) else {
             bail!(Api, "no program `{program}`");
         };
-        let dense = Dense::check(&self.manifest, vars, &prog.vars)?;
+        let dense = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         if let Some(exec) = self.graphs.get(&(program.to_string(), dense.clone())) {
             return Ok(*exec);
         }
@@ -648,7 +648,8 @@ impl Runtime {
             self.ctx.bind_to_thread()?;
             return cuda_check(unsafe { sys::cuGraphLaunch(exec, self.stream.cu_stream()) }, "cuGraphLaunch");
         }
-        let dense = Dense::check(&self.manifest, vars, &self.programs[program].vars)?;
+        let prog = &self.programs[program];
+        let dense = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         let kernels = self.traced.get(&(program.to_string(), dense.clone())).cloned().unwrap_or_default();
         self.launch_traced(exec, program, &dense, kernels).map(|_| ())
     }

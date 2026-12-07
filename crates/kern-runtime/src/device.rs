@@ -449,6 +449,39 @@ fn numa_node(dev: i32) -> Option<u32> {
     node.trim().parse::<i32>().ok().filter(|&n| n >= 0).map(|n| n as u32)
 }
 
+/// The CPUs on `dev`'s NUMA node this thread may run on: none when the
+/// node cannot be told or the process is confined elsewhere.
+pub(crate) fn local_cpus(dev: i32) -> Option<libc::cpu_set_t> {
+    let node = numa_node(dev)?;
+    let list = std::fs::read_to_string(format!("/sys/devices/system/node/node{node}/cpulist")).ok()?;
+    let size = std::mem::size_of::<libc::cpu_set_t>();
+    let mut allowed: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::sched_getaffinity(0, size, &mut allowed) } != 0 {
+        return None;
+    }
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    parse_cpulist(&list)
+        .into_iter()
+        .filter(|&c| c < libc::CPU_SETSIZE as usize && unsafe { libc::CPU_ISSET(c, &allowed) })
+        .for_each(|c| unsafe { libc::CPU_SET(c, &mut set) });
+    (unsafe { libc::CPU_COUNT(&set) } > 0).then_some(set)
+}
+
+/// A sysfs CPU list, `0-71,144-215`, as CPU numbers.
+fn parse_cpulist(list: &str) -> Vec<usize> {
+    let range = |r: &str| -> Option<std::ops::RangeInclusive<usize>> {
+        let (lo, hi) = r.split_once('-').unwrap_or((r, r));
+        Some(lo.parse().ok()?..=hi.parse().ok()?)
+    };
+    list.trim().split(',').filter(|r| !r.is_empty()).filter_map(range).flatten().collect()
+}
+
+/// Keep the calling thread on `cpus`, so the page cache it reads into and
+/// out of stays on their node; best effort.
+pub(crate) fn pin_thread(cpus: &libc::cpu_set_t) {
+    unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), cpus) };
+}
+
 /// This thread's memory policy: bound to one node, or the default.
 fn mempolicy(mode: i32, node: Option<u32>) {
     let mask: [u64; 16] = node.map_or([0; 16], |n| {
@@ -667,4 +700,16 @@ pub(crate) fn record(stream: &CudaStream) -> Result<sys::CUevent> {
     )?;
     cuda_check(unsafe { sys::cuEventRecord(ev, stream.cu_stream()) }, "cuEventRecord")?;
     Ok(ev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cpulist;
+
+    #[test]
+    fn cpulists() {
+        assert_eq!(parse_cpulist("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11]);
+        assert_eq!(parse_cpulist("72-74"), [72, 73, 74]);
+        assert!(parse_cpulist("\n").is_empty());
+    }
 }

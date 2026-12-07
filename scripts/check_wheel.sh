@@ -9,6 +9,7 @@ set -euo pipefail
 [[ $# -eq 2 ]] || { echo "usage: $0 VERSION WHEEL" >&2; exit 2; }
 version=${1#v}
 wheel=$(realpath "$2")
+repo=$(realpath "$(dirname "$0")/..")
 
 fail() { echo "wheel: $*" >&2; exit 1; }
 
@@ -31,6 +32,9 @@ for plugin in kern_vllm kern_sglang; do
   "$venv/bin/python" -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$plugin') is None)" ||
     fail "the wheel has no $plugin"
 done
+
+"$venv/bin/python" -c "import kern; assert kern.load_manifest('$repo/examples/minimal.json')['model'] == 'toy'" ||
+  fail "kern.load_manifest failed on examples/minimal.json"
 
 ext=$(find "$venv" -name '_kern*.so')
 needed=$(objdump -p "$ext" | awk '$1 == "NEEDED" {print $2}')

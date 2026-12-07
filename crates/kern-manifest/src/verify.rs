@@ -207,6 +207,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             errs.push(format!("vars {named:?} all count the `{axis}` axis; one var does"));
         }
     }
+    let axis_var = |axis: VarAxis| m.vars.iter().find(|(_, v)| v.axis == Some(axis));
     let vars_max: BTreeMap<String, u64> = m.vars.iter().map(|(k, v)| (k.clone(), v.max)).collect();
     let vars_min: BTreeMap<String, u64> = m.vars.keys().map(|k| (k.clone(), Var::MIN)).collect();
 
@@ -528,16 +529,21 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             }
         }
 
-        for (sname, s) in &imp.scratch {
-            shaped_size(
-                &format!("op `{oname}` scratch `{sname}`"),
-                s.dtype,
-                &s.shape,
-                &vars_max,
-                &mut used_vars,
-                &mut errs,
-            );
-        }
+        let scratch_sizes: BTreeMap<&str, u64> = imp
+            .scratch
+            .iter()
+            .filter_map(|(sname, s)| {
+                shaped_size(
+                    &format!("op `{oname}` scratch `{sname}`"),
+                    s.dtype,
+                    &s.shape,
+                    &vars_max,
+                    &mut used_vars,
+                    &mut errs,
+                )
+                .map(|sz| (sname.as_str(), sz))
+            })
+            .collect();
 
         if imp.launches.is_empty() {
             errs.push(format!("op `{oname}`: implementation has no launches"));
@@ -546,6 +552,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
         // Impl-level dataflow over slots: interface `out` params and scratch
         // start unwritten; `in`/`inout` interface params are caller-provided.
         let mut iface_written: Vec<bool> = op.params.iter().map(|p| p.dir() != Some(Dir::Out)).collect();
+        let mut iface_used: Vec<bool> = vec![false; op.params.len()];
         let mut scratch_written: BTreeSet<&str> = BTreeSet::new();
         let mut scratch_used: BTreeSet<&str> = BTreeSet::new();
 
@@ -669,6 +676,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                             ));
                             continue;
                         };
+                        iface_used[*i] = true;
                         // Kind and dtype must match; a launch may not write
                         // through an interface param declared `in`.
                         let compatible = match (iface, param) {
@@ -754,6 +762,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                         ));
                                         continue;
                                     };
+                                    iface_used[*i] = true;
                                     // A pointer field is read or written per
                                     // the interface direction; the kernel is
                                     // trusted like a tensormap's.
@@ -781,7 +790,43 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                     group_ctx(rank, &mut errs, &mut used_groups, &fctx);
                                 }
                                 FieldSrc::TensorMap { tensormap: t } => {
-                                    let i = t.param;
+                                    for e in t.check() {
+                                        errs.push(format!("{fctx}: {e}"));
+                                    }
+                                    let fp = match (t.wrap, t.footprint()) {
+                                        (true, Some(_)) => {
+                                            errs.push(format!(
+                                                "{fctx}: `wrap` on a tensormap whose strides do not overflow"
+                                            ));
+                                            None
+                                        }
+                                        (true, None) => None,
+                                        (false, Some(fp)) => Some(fp),
+                                        (false, None) => {
+                                            errs.push(format!("{fctx}: the tensormap's strides overflow (declare `wrap` if that is the kernel's trick)"));
+                                            None
+                                        }
+                                    };
+                                    let i = match t.base() {
+                                        Some(TmaBase::Param(i)) => i,
+                                        Some(TmaBase::Scratch(name)) => {
+                                            let Some((scratch, _)) = imp.scratch.get_key_value(name) else {
+                                                errs.push(format!("{fctx}: unknown scratch `{name}`"));
+                                                continue;
+                                            };
+                                            scratch_used.insert(scratch.as_str());
+                                            scratch_written.insert(scratch.as_str());
+                                            if let (Some(fp), Some(&sz)) = (fp, scratch_sizes.get(scratch.as_str())) {
+                                                if fp > sz {
+                                                    errs.push(format!(
+                                                        "{fctx}: tensormap addresses {fp} bytes but scratch `{scratch}` has {sz} bytes at var upper bounds"
+                                                    ));
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        None => continue,
+                                    };
                                     let Some(iface) = op.params.get(i) else {
                                         errs.push(format!(
                                             "{fctx}: interface param #{i} out of range ({} interface params)",
@@ -789,15 +834,13 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                         ));
                                         continue;
                                     };
+                                    iface_used[i] = true;
                                     let (ParamType::Buf { dir, .. } | ParamType::State { dir }) = iface else {
                                         errs.push(format!(
                                             "{fctx}: tensormap over interface param #{i} (`{iface}`), which is not a buffer or state"
                                         ));
                                         continue;
                                     };
-                                    for e in t.check() {
-                                        errs.push(format!("{fctx}: {e}"));
-                                    }
                                     // The descriptor reads or writes per the
                                     // interface direction; the kernel is
                                     // trusted not to store through an `in`
@@ -805,16 +848,8 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                     if matches!(dir, Dir::Out | Dir::InOut) {
                                         iface_written[i] = true;
                                     }
-                                    if t.wrap {
-                                        if t.footprint().is_some() {
-                                            errs.push(format!(
-                                                "{fctx}: `wrap` on a tensormap whose strides do not overflow"
-                                            ));
-                                        }
-                                    } else if let Some(fp) = t.footprint() {
+                                    if let Some(fp) = fp {
                                         op_tensormaps.entry(oname.as_str()).or_default().push((i, fp, fctx.clone()));
-                                    } else {
-                                        errs.push(format!("{fctx}: the tensormap's strides overflow (declare `wrap` if that is the kernel's trick)"));
                                     }
                                 }
                                 FieldSrc::I32 { .. }
@@ -831,9 +866,11 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             }
         }
 
-        for (i, (p, written)) in op.params.iter().zip(&iface_written).enumerate() {
+        for (i, ((p, written), used)) in op.params.iter().zip(&iface_written).zip(&iface_used).enumerate() {
             if !written {
                 errs.push(format!("op `{oname}`: interface `{p}` param #{i} is never written by any launch"));
+            } else if !used {
+                errs.push(format!("op `{oname}`: interface `{p}` param #{i} is never forwarded to any launch"));
             }
         }
         for sname in imp.scratch.keys() {
@@ -888,9 +925,26 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             if batch.groups == 0 {
                 errs.push(format!("program `{pname}`: batch.groups must be >= 1"));
             }
+            if let Some((gvar, decl)) = axis_var(VarAxis::Groups) {
+                if batch.groups > decl.max {
+                    errs.push(format!(
+                        "program `{pname}`: {} groups exceed the {} `{gvar}` allows",
+                        batch.groups, decl.max
+                    ));
+                }
+            }
             match &batch.rows {
                 Dim::Const(0) => errs.push(format!("program `{pname}`: batch.rows must be >= 1")),
-                Dim::Const(_) => {}
+                Dim::Const(r) => {
+                    if let Some((rvar, decl)) = axis_var(VarAxis::Rows) {
+                        if batch.groups.saturating_mul(*r) > decl.max {
+                            errs.push(format!(
+                                "program `{pname}`: {} sequences of {r} rows exceed the {} rows `{rvar}` allows",
+                                batch.groups, decl.max
+                            ));
+                        }
+                    }
+                }
                 Dim::Var(v) => {
                     if m.vars.contains_key(v) {
                         used_vars.insert(v.clone());

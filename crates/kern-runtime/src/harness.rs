@@ -198,7 +198,7 @@ impl Runtime {
         }
         self.require_peers()?;
         self.require_nccl()?;
-        let vars = Dense::check(&self.manifest, vars, &prog.vars)?;
+        let vars = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         self.ctx.bind_to_thread()?;
         if lo < hi {
             let (l0, _) = prog.call_ranges[lo];
@@ -231,7 +231,7 @@ impl Runtime {
         }
         self.require_peers()?;
         self.require_nccl()?;
-        let vars = Dense::check(&self.manifest, vars, &prog.vars)?;
+        let vars = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         self.ctx.bind_to_thread()?;
         let n = hi - lo;
         let events = Events::new(n + 1)?;

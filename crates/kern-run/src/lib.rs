@@ -335,18 +335,12 @@ fn load_ranks(
                 s.spawn(move || -> Result<Sent<Runtime>> {
                     let topology = m.topology.is_some().then_some(&topo);
                     let mut rt = match resident {
-                        Some(r) => Runtime::load_over(
-                            m,
-                            inputs.kernels.as_deref(),
-                            gpu,
-                            Some(capacity),
-                            topology,
-                            host_weights,
-                            r,
-                        ),
+                        Some(r) => {
+                            Runtime::load_over(m, &inputs.kernels, gpu, Some(capacity), topology, host_weights, r)
+                        }
                         None => Runtime::load_with_host_weights(
                             m,
-                            inputs.kernels.as_deref(),
+                            &inputs.kernels,
                             gpu,
                             Some(capacity),
                             topology,

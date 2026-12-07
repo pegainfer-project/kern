@@ -57,7 +57,7 @@ impl Runtime {
     /// sources. The stream is drained before a source lands, so no call
     /// still reads the bytes it takes over.
     pub(crate) fn derive(&mut self, d: Derivation, tensors: &Safetensors<'_>, stage: &Lanes) -> Result<u64> {
-        let vars = Dense::check(&self.manifest, &BTreeMap::new(), &vec![false; self.manifest.vars.len()])?;
+        let vars = Dense::check(&self.manifest, &BTreeMap::new(), &vec![false; self.manifest.vars.len()], None)?;
         let calls = d.programs.iter().flat_map(|p| p.call_ranges.iter().map(move |&(lo, hi)| &p.launches[lo..hi]));
         let mut uploaded = 0;
         for (launches, arriving) in calls.zip(&d.arrivals) {

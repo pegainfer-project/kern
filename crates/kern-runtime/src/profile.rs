@@ -137,7 +137,7 @@ impl Graph {
         let Some(prog) = rt.programs.get(program) else {
             bail!(Api, "no program `{program}`");
         };
-        let vars = Dense::check(&rt.manifest, vars, &prog.vars)?;
+        let vars = Dense::check(&rt.manifest, vars, &prog.vars, prog.batch_groups)?;
         let (exec, kernels) = rt.record(prog, &vars)?;
         Ok(Self { exec, program: program.to_string(), vars, kernels: Arc::new(kernels) })
     }

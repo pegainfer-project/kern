@@ -32,10 +32,10 @@ pub(super) struct SequenceOpts {
     #[arg(long)]
     manifest: Option<PathBuf>,
 
-    /// Directory of cubins; steps resolve by their pinned sha256, so one dir
-    /// holds every version (file names are labels)
+    /// Directories of cubins (repeatable); steps resolve by their pinned
+    /// sha256 across all of them (file names are labels)
     #[arg(long)]
-    kernels: Option<PathBuf>,
+    kernels: Vec<PathBuf>,
 
     /// Checkpoint directories or .safetensors files, tensors bound by name
     /// across all of them
@@ -248,7 +248,7 @@ fn ellipsize(s: &str, n: usize) -> String {
 /// for and the module every op resolved to. A run that is wrong in a
 /// boring way (the wrong kernels dir, a state far bigger than expected)
 /// is visible here rather than in the output.
-fn banner(rt: &Runtime, manifest: &Path, kernels: Option<&Path>, load: Duration) {
+fn banner(rt: &Runtime, manifest: &Path, kernels: &[PathBuf], load: Duration) {
     let m = &rt.manifest;
     info!("manifest `{}` (schema v{}, {}): verified", m.model, m.schema_version, manifest.display());
     for (name, v) in &m.vars {
@@ -294,12 +294,16 @@ fn banner(rt: &Runtime, manifest: &Path, kernels: Option<&Path>, load: Duration)
         };
         info!("  program  `{name}`: {} calls{shape}", p.calls.len());
     }
+    let kernels_label = if kernels.is_empty() {
+        "the registry cache".into()
+    } else {
+        kernels.iter().map(|k| k.display().to_string()).collect::<Vec<_>>().join(", ")
+    };
     info!(
-        "op resolution: {} of the {} modules the manifest pins loaded from {}, entries matched by \
+        "op resolution: {} of the {} modules the manifest pins loaded from {kernels_label}, entries matched by \
          cuFuncGetParamInfo layout vs declared params ({load:?}):",
         rt.module_count(),
         m.modules.len(),
-        kernels.map(|k| k.display().to_string()).unwrap_or_else(|| "the registry cache".into()),
     );
     let ones = BTreeMap::from_iter(m.vars.keys().map(|v| (v.clone(), 1)));
     for (name, modules) in rt.op_resolution() {
@@ -494,9 +498,9 @@ pub(super) fn prepare<T>(
         slots: 1,
         landings: 0,
     });
-    let mut rt = Runtime::load(&verified, o.inputs.kernels.as_deref(), o.inputs.gpu, capacity, None)?;
+    let mut rt = Runtime::load(&verified, &o.inputs.kernels, o.inputs.gpu, capacity, None)?;
     rt.set_eager(o.eager);
-    banner(&rt, &o.inputs.manifest, o.inputs.kernels.as_deref(), t0.elapsed());
+    banner(&rt, &o.inputs.manifest, &o.inputs.kernels, t0.elapsed());
 
     let t0 = Instant::now();
     o.inputs.weights.bind(&mut rt)?;

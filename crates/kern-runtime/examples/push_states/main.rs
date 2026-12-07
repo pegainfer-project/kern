@@ -98,17 +98,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("the manifest has no per-sequence state")?;
     let cap = Capacity { tokens: Some(1 << 14), slots: 4, landings: 0 };
     if let Some(dir) = destination {
-        let mut b = Runtime::load(&m, Some(&kernels), gpu, Some(cap), None)?;
+        let mut b = Runtime::load(&m, &[&kernels], gpu, Some(cap), None)?;
         return be_destination(&mut b, &paged, &slotted, slot_bytes, unit, &dir);
     }
     if cross {
-        let mut a = Runtime::load(&m, Some(&kernels), gpu, Some(cap), None)?;
+        let mut a = Runtime::load(&m, &[&kernels], gpu, Some(cap), None)?;
         let peer = [("--manifest", &manifest), ("--kernels", &kernels)];
         return push_across(&mut a, &paged, &slotted, slot_bytes, unit, &peer, gpu);
     }
-    let mut a = Runtime::load(&m, Some(&kernels), gpu, Some(cap), None)?;
-    let mut b = Runtime::load(&m, Some(&kernels), gpu, Some(cap), None)?;
-    let mut c = Runtime::load(&m4, Some(&kernels), gpu, Some(cap), None)?;
+    let mut a = Runtime::load(&m, &[&kernels], gpu, Some(cap), None)?;
+    let mut b = Runtime::load(&m, &[&kernels], gpu, Some(cap), None)?;
+    let mut c = Runtime::load(&m4, &[&kernels], gpu, Some(cap), None)?;
 
     // A: twelve pages and a slot of known bytes, keyed by state and page.
     let la = a.lease(12 * unit as usize)?;

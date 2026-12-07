@@ -52,7 +52,6 @@ interval, with SGLang's own masked copy, so it stays inside the graph.
 """
 import functools
 import itertools
-import json
 import logging
 import os
 import re
@@ -62,7 +61,7 @@ from torch import nn
 
 import kern
 from kern import group, trace
-from kern.host import checkpoint, host_region, region, resolve
+from kern.host import checkpoint, host_region, region
 from sglang.kernels.ops.mamba.mamba_state_scatter_triton import track_mamba_states_all_layers
 from sglang.srt.distributed import get_tp_group
 from sglang.srt.layers.logits_processor import LogitsProcessor, get_in_autotune_dummy_run
@@ -76,7 +75,7 @@ RECURRENT = ("conv", "ssm")
 
 @functools.cache
 def manifest() -> dict:
-    return json.load(open(os.environ["KERN_MANIFEST"]))
+    return kern.load_manifest(os.environ["KERN_MANIFEST"])
 
 
 def host_states(m: dict) -> list[tuple[str, str, int, dict]]:
@@ -166,10 +165,10 @@ class KernForCausalLM(nn.Module):
         self.b = {n: region(self.rt, m, n) for n in (*inputs, "hidden", "head_in", "logits")}
         self.errors = {n: region(self.rt, m, n) for n, b in m["buffers"].items() if b.get("fill") == "error"}
         self.check = bool(os.environ.get("KERN_CHECK_ERRORS"))
-        self.decode_rows = resolve(m, m["programs"]["decode"]["batch"]["groups"])
+        self.decode_rows = m["programs"]["decode"]["batch"]["groups"]
         if "block_table" in self.b:
             self.width = self.b["block_table"].shape[1]
-            self.page = resolve(m, m["buffers"]["block_table"]["domain"]["stride"])
+            self.page = m["buffers"]["block_table"]["domain"]["stride"]
         if "cu_seqlens_q" in self.b:
             self.offsets = torch.arange(self.b["cu_seqlens_q"].shape[0], dtype=torch.int32, device="cuda")
         p = get_parallel()

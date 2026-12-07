@@ -59,32 +59,49 @@ pub(crate) struct LoadedModule {
     pub module: sys::CUmodule,
 }
 
-/// Load the modules the manifest pins, keyed by sha256 of the file. Every
-/// `.cubin` in the directory (if one is given) is hashed; only artifacts
-/// whose hash the manifest's `modules` table names are loaded — the
-/// manifest is the complete dependency list, the directory may hold every
-/// version ever built (`gemm8-3f9a1c2d4e5b.cubin`, `gemm8-9b0c…`) and each
-/// manifest resolves to the one it pins. Two files with the same bytes
-/// load once. A manifest whose modules are all registry refs needs no
-/// directory.
-pub(crate) fn load_pinned_modules(
-    kernels_dir: Option<&Path>,
-    remote: &BTreeMap<String, PathBuf>,
-    wanted: &BTreeSet<String>,
-) -> Result<Vec<LoadedModule>> {
-    let mut cubins = match kernels_dir {
-        Some(dir) => std::fs::read_dir(dir)
+/// Format a list of kernel directories for diagnostics.
+pub(crate) fn fmt_dirs(dirs: &[&Path]) -> String {
+    if dirs.is_empty() {
+        "<no kernels dir>".into()
+    } else {
+        dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Collect every `*.cubin` file across `kernels_dirs`, preserving directory
+/// order and sorting deterministically within each directory.
+fn collect_cubins(kernels_dirs: &[&Path]) -> Result<Vec<PathBuf>> {
+    let mut cubins = Vec::new();
+    for dir in kernels_dirs {
+        let mut entries = std::fs::read_dir(dir)
             .map_err(|e| Error::KernelArtifact(format!("kernel dir {}: {e}", dir.display())))?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|e| e == "cubin"))
-            .collect::<Vec<_>>(),
-        None => Vec::new(),
-    };
-    cubins.sort();
+            .collect::<Vec<_>>();
+        entries.sort();
+        cubins.extend(entries);
+    }
+    Ok(cubins)
+}
+
+/// Load the modules the manifest pins, keyed by sha256 of the file. Every
+/// `.cubin` in `kernels_dirs` is hashed; only artifacts whose hash the
+/// manifest's `modules` table names are loaded — the manifest is the
+/// complete dependency list, the directories may hold every version ever
+/// built (`gemm8-3f9a1c2d4e5b.cubin`, `gemm8-9b0c…`) and each manifest
+/// resolves to the one it pins. Two files with the same bytes load once.
+/// A manifest whose modules are all registry refs needs no directory.
+pub(crate) fn load_pinned_modules(
+    kernels_dirs: &[&Path],
+    remote: &BTreeMap<String, PathBuf>,
+    wanted: &BTreeSet<String>,
+) -> Result<Vec<LoadedModule>> {
+    let cubins = collect_cubins(kernels_dirs)?;
     if cubins.is_empty() && remote.is_empty() && !wanted.is_empty() {
-        match kernels_dir {
-            Some(dir) => bail!(KernelArtifact, "no .cubin files in {}", dir.display()),
-            None => bail!(KernelArtifact, "the manifest pins local artifacts but no kernels dir was given"),
+        if kernels_dirs.is_empty() {
+            bail!(KernelArtifact, "the manifest pins local artifacts but no kernels dir was given");
+        } else {
+            bail!(KernelArtifact, "no .cubin files in {}", fmt_dirs(kernels_dirs));
         }
     }
     let mut modules: Vec<LoadedModule> = Vec::new();
@@ -409,5 +426,25 @@ mod tests {
         assert!(m["k_bulk"].is_empty(), "{:?}", m["k_bulk"]);
         assert!(m["_Z7k_plainPf"].is_empty());
         assert!(!m.contains_key("ghost"));
+    }
+
+    #[test]
+    fn collect_cubins_scans_multiple_dirs_in_order() {
+        let root = std::env::temp_dir().join(format!("kern-cubin-dirs-{}", std::process::id()));
+        let dir_a = root.join("a");
+        let dir_b = root.join("b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::write(dir_a.join("z.cubin"), b"z").unwrap();
+        std::fs::write(dir_a.join("a.cubin"), b"a").unwrap();
+        std::fs::write(dir_a.join("ignore.txt"), b"x").unwrap();
+        std::fs::write(dir_b.join("m.cubin"), b"m").unwrap();
+
+        let got = collect_cubins(&[dir_a.as_path(), dir_b.as_path()]).unwrap();
+        assert_eq!(got, vec![dir_a.join("a.cubin"), dir_a.join("z.cubin"), dir_b.join("m.cubin")]);
+        assert!(collect_cubins(&[]).unwrap().is_empty());
+        assert_eq!(fmt_dirs(&[]), "<no kernels dir>");
+        assert_eq!(fmt_dirs(&[dir_a.as_path(), dir_b.as_path()]), format!("{}, {}", dir_a.display(), dir_b.display()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

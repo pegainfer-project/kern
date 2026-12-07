@@ -300,12 +300,6 @@ fn shape_rules() {
 #[test]
 fn batch_rules() {
     let mut m = plain();
-    m.programs.get_mut("decode").unwrap().batch = Some(Batch { groups: 5, rows: Dim::Const(1), context: None });
-    rejects(&m, "5 groups exceed the 4");
-    let mut m = plain();
-    m.programs.get_mut("decode").unwrap().batch = Some(Batch { groups: 4, rows: Dim::Const(3), context: None });
-    rejects(&m, "4 sequences of 3 rows exceed the 8");
-    let mut m = plain();
     m.programs.get_mut("prefill").unwrap().batch =
         Some(Batch { groups: 2, rows: Dim::Var("tokens".into()), context: None });
     let p = protocol(&m).unwrap();

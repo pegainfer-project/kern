@@ -531,15 +531,7 @@ impl Protocol {
             let Some(batch) = &p.batch else { continue };
             let ctx = format!("program `{pname}`");
             let rows_of = match &batch.rows {
-                Dim::Const(r) => {
-                    if batch.groups * r > rows.max {
-                        errs.push(format!(
-                            "{ctx}: {} sequences of {r} rows exceed the {} rows `{}` allows",
-                            batch.groups, rows.max, rows.var
-                        ));
-                    }
-                    Rows::Const(*r)
-                }
+                Dim::Const(r) => Rows::Const(*r),
                 Dim::Var(v) => {
                     if *v != rows.var {
                         errs.push(format!(
@@ -558,9 +550,6 @@ impl Protocol {
                     Rows::Var
                 }
             };
-            if batch.groups > groups.max {
-                errs.push(format!("{ctx}: {} groups exceed the {} `{}` allows", batch.groups, groups.max, groups.var));
-            }
             let written: BTreeSet<&str> = p
                 .calls
                 .iter()

@@ -45,7 +45,7 @@ fn runtime() -> Runtime {
     let gpu = std::env::var("KERN_TEST_GPU").ok().and_then(|g| g.parse().ok()).unwrap_or(0);
     Runtime::load_with_host_weights(
         &verified,
-        Some(&dir),
+        &[&dir],
         gpu,
         Some(Capacity { tokens: Some(1), slots: 1, landings: 0 }),
         None,

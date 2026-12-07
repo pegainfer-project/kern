@@ -93,9 +93,9 @@ struct Load {
     /// The manifest to drive
     #[arg(long, required = true)]
     manifest: Option<PathBuf>,
-    /// Directory of the manifest's cubins
+    /// Directories of the manifest's cubins (repeatable)
     #[arg(long)]
-    kernels: Option<PathBuf>,
+    kernels: Vec<PathBuf>,
     /// Checkpoint directories or .safetensors files
     #[arg(long, required = true)]
     weights: Vec<String>,

@@ -88,9 +88,17 @@ fn load(
     gpu: usize,
     topology: Option<&Topology>,
 ) -> kern_runtime::Result<Loaded> {
-    let mut rt = kern_runtime::Runtime::load(m, kernels, gpu, None, topology)?;
+    let mut rt = kern_runtime::Runtime::load(m, kernels.as_slice(), gpu, None, topology)?;
     rt.load_weights(&Safetensors::open(weights)?)?;
     Ok(Loaded(rt))
+}
+
+fn read_verified(path: &Path) -> PyResult<(String, Verified)> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| PyValueError::new_err(format!("manifest {}: {e}", path.display())))?;
+    let m =
+        Verified::from_json(&text).map_err(|e| PyValueError::new_err(format!("manifest {}:\n{e}", path.display())))?;
+    Ok((text, m))
 }
 
 #[pymethods]
@@ -111,10 +119,7 @@ impl Runtime {
         gpu: usize,
         topology: Option<BTreeMap<String, (u64, u64)>>,
     ) -> PyResult<Self> {
-        let text = std::fs::read_to_string(&manifest)
-            .map_err(|e| PyValueError::new_err(format!("manifest {}: {e}", manifest.display())))?;
-        let m = Verified::from_json(&text)
-            .map_err(|e| PyValueError::new_err(format!("manifest {}:\n{e}", manifest.display())))?;
+        let (text, m) = read_verified(&manifest)?;
         let topology = topology.map(|t| Topology {
             groups: t.into_iter().map(|(g, (index, size))| (g, GroupRank { index, size })).collect(),
         });
@@ -234,10 +239,19 @@ fn trace_finish(py: Python<'_>) {
     py.detach(record::finish)
 }
 
+/// Verify a manifest on CPU and return its resolved JSON (all wire constants
+/// expanded to numeric literals).
+#[pyfunction]
+fn load_manifest(path: PathBuf) -> PyResult<String> {
+    let (_, m) = read_verified(&path)?;
+    Ok(m.to_json())
+}
+
 #[pymodule]
 fn _kern(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Runtime>()?;
     m.add_class::<HostGraph>()?;
+    m.add_function(wrap_pyfunction!(load_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(trace_start, m)?)?;
     m.add_function(wrap_pyfunction!(trace_finish, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
