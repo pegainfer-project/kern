@@ -106,8 +106,14 @@ struct Vmm {
     owns_handle: bool,
 }
 
+/// Serializes VMM teardown in the process: ranks that mapped each other's
+/// local handles and unmap at the same moment corrupt the driver's heap
+/// inside `cuMemUnmap` (kern#183).
+static TEARDOWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Drop for Vmm {
     fn drop(&mut self) {
+        let _serial = TEARDOWN.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             sys::cuMemUnmap(self.va, self.size);
             sys::cuMemAddressFree(self.va, self.size);
