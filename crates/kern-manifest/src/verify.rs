@@ -552,6 +552,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
         // Impl-level dataflow over slots: interface `out` params and scratch
         // start unwritten; `in`/`inout` interface params are caller-provided.
         let mut iface_written: Vec<bool> = op.params.iter().map(|p| p.dir() != Some(Dir::Out)).collect();
+        let mut iface_used: Vec<bool> = vec![false; op.params.len()];
         let mut scratch_written: BTreeSet<&str> = BTreeSet::new();
         let mut scratch_used: BTreeSet<&str> = BTreeSet::new();
 
@@ -675,6 +676,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                             ));
                             continue;
                         };
+                        iface_used[*i] = true;
                         // Kind and dtype must match; a launch may not write
                         // through an interface param declared `in`.
                         let compatible = match (iface, param) {
@@ -760,6 +762,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                         ));
                                         continue;
                                     };
+                                    iface_used[*i] = true;
                                     // A pointer field is read or written per
                                     // the interface direction; the kernel is
                                     // trusted like a tensormap's.
@@ -831,6 +834,7 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                         ));
                                         continue;
                                     };
+                                    iface_used[i] = true;
                                     let (ParamType::Buf { dir, .. } | ParamType::State { dir }) = iface else {
                                         errs.push(format!(
                                             "{fctx}: tensormap over interface param #{i} (`{iface}`), which is not a buffer or state"
@@ -862,9 +866,11 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             }
         }
 
-        for (i, (p, written)) in op.params.iter().zip(&iface_written).enumerate() {
+        for (i, ((p, written), used)) in op.params.iter().zip(&iface_written).zip(&iface_used).enumerate() {
             if !written {
                 errs.push(format!("op `{oname}`: interface `{p}` param #{i} is never written by any launch"));
+            } else if !used {
+                errs.push(format!("op `{oname}`: interface `{p}` param #{i} is never forwarded to any launch"));
             }
         }
         for sname in imp.scratch.keys() {

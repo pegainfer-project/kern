@@ -595,15 +595,16 @@ fn peer_base() -> serde_json::Value {
     v["buffers"]["flags_peers"] =
         serde_json::json!({ "dtype": "u64", "shape": [4], "kind": "peer", "of": "flags", "group": "ep" });
     v["ops"]["barrier"] = serde_json::json!({
-        "params": ["inout buffer<u32>", "in buffer<u64>", "i32", "i32"],
+        "params": ["inout buffer<u32>", "in buffer<u64>", "i32"],
         "impl": { "launches": [
             { "module": "toy", "entry": "barrier_k", "block": [32, 1, 1], "grid": [1, 1, 1],
+              "params": ["inout buffer<u32>", "in buffer<u64>", "i32", "i32"],
               "args": [{ "param": 0 }, { "param": 1 }, { "param": 2 }, { "rank": "ep" }] }
         ] }
     });
     v["programs"]["decode"]["calls"].as_array_mut().unwrap().push(serde_json::json!({
         "op": "barrier",
-        "args": [{ "buf": "flags" }, { "buf": "flags_peers" }, { "rank": "ep" }, { "i32": 0 }]
+        "args": [{ "buf": "flags" }, { "buf": "flags_peers" }, { "rank": "ep" }]
     }));
     v
 }
@@ -618,6 +619,7 @@ fn peer_manifest_verifies() {
     // rank into an i64 param
     let mut v = peer_base();
     v["ops"]["barrier"]["params"][2] = "i64".into();
+    v["ops"]["barrier"]["impl"]["launches"][0]["params"][2] = "i64".into();
     check(v).unwrap();
 }
 
@@ -697,8 +699,7 @@ fn rank_binds_integers_only() {
     v["ops"]["barrier"]["impl"]["launches"][0]["args"][2] = serde_json::json!({ "f32": 0.0 });
     assert_err(v, "rank in group `ep` does not match param `f32`");
     let mut v = peer_base();
-    v["ops"]["barrier"]["params"][3] = "u8".into();
-    v["programs"]["decode"]["calls"][2]["args"][3] = serde_json::json!({ "u8": 0 });
+    v["ops"]["barrier"]["impl"]["launches"][0]["params"][3] = "u8".into();
     assert_err(v, "a rank binds only to an i32 or i64 param, not `u8`");
     let mut v = peer_base();
     v["ops"]["barrier"]["impl"]["launches"][0]["args"][3] = serde_json::json!({ "rank": "nope" });
@@ -871,11 +872,11 @@ fn exported_buffer_without_peer_array_verifies() {
     // outside the manifest); the group must still be used somewhere.
     let mut v = peer_base();
     v["buffers"].as_object_mut().unwrap().remove("flags_peers");
-    v["ops"]["barrier"]["params"] = serde_json::json!(["inout buffer<u32>", "i32", "i32"]);
+    v["ops"]["barrier"]["params"] = serde_json::json!(["inout buffer<u32>", "i32"]);
+    v["ops"]["barrier"]["impl"]["launches"][0]["params"] = serde_json::json!(["inout buffer<u32>", "i32", "i32"]);
     v["ops"]["barrier"]["impl"]["launches"][0]["args"] =
         serde_json::json!([{ "param": 0 }, { "param": 1 }, { "rank": "ep" }]);
-    v["programs"]["decode"]["calls"][2]["args"] =
-        serde_json::json!([{ "buf": "flags" }, { "rank": "ep" }, { "i32": 0 }]);
+    v["programs"]["decode"]["calls"][2]["args"] = serde_json::json!([{ "buf": "flags" }, { "rank": "ep" }]);
     check(v).unwrap();
 }
 
@@ -1363,4 +1364,66 @@ fn tensormap_over_scratch() {
     let mut v = tensormap_scratch_base();
     tm(&mut v).as_object_mut().unwrap().remove("scratch");
     assert_err(v, "field #1: a tensormap names exactly one of `param` and `scratch`");
+}
+
+#[test]
+fn op_interface_param_never_forwarded_is_rejected() {
+    // Unused scalar param
+    let mut v = base();
+    v["ops"]["embed"]["impl"]["launches"][0]["params"] =
+        serde_json::json!(["in buffer<i32>", "in buffer<bf16>", "out buffer<bf16>"]);
+    v["ops"]["embed"]["impl"]["launches"][0]["args"] =
+        serde_json::json!([{ "param": 0 }, { "param": 1 }, { "param": 2 }]);
+    assert_err(v, "op `embed`: interface `i32` param #3 is never forwarded to any launch");
+
+    // Unused `in` buffer param
+    let mut v = base();
+    v["ops"]["embed"]["impl"]["launches"][0]["params"] =
+        serde_json::json!(["in buffer<i32>", "out buffer<bf16>", "i32"]);
+    v["ops"]["embed"]["impl"]["launches"][0]["args"] =
+        serde_json::json!([{ "param": 0 }, { "param": 2 }, { "param": 3 }]);
+    assert_err(v, "op `embed`: interface `in buffer<bf16>` param #1 is never forwarded to any launch");
+
+    // Unused `inout` state param
+    let mut v = base();
+    v["ops"]["attn"]["impl"]["launches"][0]["params"] =
+        serde_json::json!(["in buffer<bf16>", "out buffer<f32>", "i32", "i64"]);
+    v["ops"]["attn"]["impl"]["launches"][0]["args"] =
+        serde_json::json!([{ "param": 0 }, { "scratch": "part" }, { "param": 3 }, { "param": 4 }]);
+    assert_err(v, "op `attn`: interface `inout state` param #1 is never forwarded to any launch");
+}
+
+#[test]
+fn op_interface_param_forwarded_via_pack_or_when_verifies() {
+    // Params forwarded through a packed struct field count as forwarded
+    let mut v = base();
+    v["ops"]["embed"]["impl"]["launches"][0]["params"] = serde_json::json!(["bytes<32>"]);
+    v["ops"]["embed"]["impl"]["launches"][0]["args"] = serde_json::json!([{
+        "pack": {
+            "size": 32,
+            "fields": [
+                { "at": 0, "width": 8, "param": 0 },
+                { "at": 8, "width": 8, "param": 1 },
+                { "at": 16, "width": 8, "param": 2 },
+                { "at": 24, "width": 4, "param": 3 }
+            ]
+        }
+    }]);
+    check(v).unwrap();
+
+    // Param forwarded only by a `when`-gated launch counts statically as forwarded
+    let mut v = base();
+    v["ops"]["embed"]["impl"]["launches"] = serde_json::json!([
+        { "module": "toy", "entry": "embed_k", "block": [128, 1, 1], "grid": [1, 1, 1],
+          "params": ["in buffer<i32>", "in buffer<bf16>", "out buffer<bf16>"],
+          "args": [{ "param": 0 }, { "param": 1 }, { "param": 2 }] },
+        { "module": "toy", "entry": "embed_k", "block": [128, 1, 1], "grid": [1, 1, 1],
+          "when": { "var": "tokens", "min": 2 },
+          "params": ["in buffer<i32>", "in buffer<bf16>", "out buffer<bf16>", "i32"],
+          "args": [{ "param": 0 }, { "param": 1 }, { "param": 2 }, { "param": 3 }] }
+    ]);
+    check(v).unwrap();
+
+    // Param forwarded only via a tensormap field inside a pack counts as forwarded
+    check(tensormap_base()).unwrap();
 }
