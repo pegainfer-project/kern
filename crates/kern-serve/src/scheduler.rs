@@ -48,7 +48,9 @@
 //!   land past the sequence's position and the next step overwrites them,
 //!   the paged state's free rollback. Whether a round beats a plain step
 //!   at a given batch size is the operator's call (`--rows`), not the
-//!   scheduler's;
+//!   scheduler's; so is a wider round a sequence steps with while its
+//!   rounds keep accepting (`--widen`), which a batch takes only when all
+//!   of it does;
 //! - prefix reuse: a finished sequence's KV lives on as snapshots
 //!   (`Ranks::checkpoint` / `retire`, indexed by their tokens in a `Prefix`
 //!   tree over every rank), and a new prompt starts from the
@@ -135,6 +137,18 @@ pub struct Policy {
     /// Rows per sequence of a step, a shape the manifest declares; the
     /// widest by default.
     pub rows: Option<u64>,
+    /// A wider shape a sequence steps with while its rounds go well.
+    pub widen: Option<Widen>,
+}
+
+/// When a sequence steps with the wider shape: after a round that
+/// accepted at least `up` drafts at `rows`, or `stay` at the wider shape.
+/// A batch takes the wider shape only when every sequence in it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Widen {
+    pub rows: u64,
+    pub up: u64,
+    pub stay: u64,
 }
 
 /// How this process drives the manifest: the forwards a step and a
@@ -147,6 +161,8 @@ struct Plan {
     /// The forward that takes one sequence of `rows` rows; a batch of `b`
     /// runs the one the protocol picks for `(b, rows)`.
     step: Forward,
+    /// The wider shape and its forward, when a sequence may step with it.
+    wide: Option<(Widen, Forward)>,
     /// The forward a prompt chunk goes through.
     chunk: Forward,
     /// Concurrent sequences per rank.
@@ -157,40 +173,91 @@ impl Plan {
     /// `page` is the ranks' page in tokens (the pad page a step's rows
     /// must fit), `seqs_max` its sequences per rank, `want_rows` and
     /// `want_seqs` the operator's asks.
-    fn check(p: &Protocol, page: usize, seqs_max: usize, want_rows: Option<u64>, want_seqs: usize) -> Result<Plan> {
+    fn check(
+        p: &Protocol,
+        page: usize,
+        seqs_max: usize,
+        want_rows: Option<u64>,
+        widen: Option<Widen>,
+        want_seqs: usize,
+    ) -> Result<Plan> {
         let shapes = p.row_shapes();
         let Some(rows) = want_rows.or(shapes.last().copied()) else {
             bail!("no program takes a fixed number of rows per sequence: nothing to run a step with")
         };
-        let Some(step) = p.forward(1, Rows::Const(rows)).cloned() else {
-            bail!("no program takes one sequence of {rows} rows; the manifest declares rows {shapes:?}")
+        let forward = |rows: u64| -> Result<Forward> {
+            let Some(f) = p.forward(1, Rows::Const(rows)).cloned() else {
+                bail!("no program takes one sequence of {rows} rows; the manifest declares rows {shapes:?}")
+            };
+            if rows as usize > page {
+                bail!("{rows} rows per sequence per step exceed the {page}-token pad page");
+            }
+            if rows as usize - 1 > MAX_SPEC_TOKENS {
+                bail!("{} rows past the first per step, the frontend's metrics hold {MAX_SPEC_TOKENS}", rows - 1);
+            }
+            Ok(f)
         };
-        if rows as usize > page {
-            bail!("{rows} rows per sequence per step exceed the {page}-token pad page");
-        }
-        if rows as usize - 1 > MAX_SPEC_TOKENS {
-            bail!("{} rows past the first per step, the frontend's metrics hold {MAX_SPEC_TOKENS}", rows - 1);
-        }
+        let step = forward(rows)?;
+        let wide = match widen {
+            None => None,
+            Some(w) if w.rows <= rows => {
+                bail!("widening to {} rows from {rows}: the wider shape must be wider", w.rows)
+            }
+            Some(w) if w.up >= rows || w.stay >= w.rows => {
+                bail!(
+                    "widening after {} of {} drafts, staying after {} of {}: more than a round drafts",
+                    w.up,
+                    rows - 1,
+                    w.stay,
+                    w.rows - 1
+                )
+            }
+            Some(_) if step.count.is_none() => {
+                bail!("widening needs a round at {rows} rows that counts what it accepted")
+            }
+            Some(w) => Some((w, forward(w.rows)?)),
+        };
         let Some(chunk) = p.chunk().cloned() else {
             bail!("no program takes one sequence of as many rows as fed: nothing to feed a prompt through")
         };
+        let widest = wide.as_ref().map_or(rows, |(w, _)| w.rows);
         let max_seqs = want_seqs
             .clamp(1, seqs_max)
-            .min(p.rows.max as usize / rows as usize)
+            .min(p.rows.max as usize / widest as usize)
             .min(p.max_groups(Rows::Const(rows)) as usize)
+            .min(wide.as_ref().map_or(usize::MAX, |(w, _)| p.max_groups(Rows::Const(w.rows)) as usize))
             .max(1);
-        Ok(Plan { rows, step, chunk, max_seqs })
+        Ok(Plan { rows, step, wide, chunk, max_seqs })
+    }
+
+    /// The widest rows a step takes.
+    fn widest(&self) -> u64 {
+        self.wide.as_ref().map_or(self.rows, |(w, _)| w.rows)
     }
 
     /// Rows a step writes past the token it feeds: what a lease holds past
     /// `prompt + max_tokens` so the last step's rows have slots.
     fn headroom(&self) -> usize {
-        self.rows as usize - 1
+        self.widest() as usize - 1
     }
 
     /// The acceptance counters, for a plan whose steps take several rows.
     fn counters(&self) -> Option<SpecDecodeCounters> {
-        (self.rows > 1).then(|| SpecDecodeCounters { num_spec_tokens: self.rows - 1, ..Default::default() })
+        (self.rows > 1).then(|| SpecDecodeCounters { num_spec_tokens: self.widest() - 1, ..Default::default() })
+    }
+
+    /// Rows of a step over sequences that each want the wider shape or not.
+    fn rows_for(&self, mut wants_wide: impl Iterator<Item = bool>) -> u64 {
+        match &self.wide {
+            Some((w, _)) if wants_wide.all(|x| x) => w.rows,
+            _ => self.rows,
+        }
+    }
+
+    /// Whether a sequence wants the wider shape after a step of `rows`
+    /// that accepted `accepted` drafts.
+    fn wants_wide(&self, rows: u64, accepted: u64) -> bool {
+        self.wide.as_ref().is_some_and(|(w, _)| accepted >= if rows == w.rows { w.stay } else { w.up })
     }
 }
 
@@ -226,6 +293,8 @@ struct Seq {
     /// Its history ends before its prompt does, so its end is not kept.
     parts: bool,
     admitted: Instant,
+    /// Its next step wants the plan's wider shape.
+    wide: bool,
 }
 
 impl Seq {
@@ -462,7 +531,8 @@ impl<E: Run> KernScheduler<E> {
     /// leased): settle how the head drives the manifest, within its
     /// bounds. `keys` is the pooled tier's namespace when the ranks joined one.
     pub fn new(ranks: Ranks, exec: E, policy: Policy, keys: Option<Keys>) -> Result<KernScheduler<E>> {
-        let plan = Plan::check(ranks.protocol(), ranks.page(), ranks.seqs_max(), policy.rows, policy.max_seqs)?;
+        let plan =
+            Plan::check(ranks.protocol(), ranks.page(), ranks.seqs_max(), policy.rows, policy.widen, policy.max_seqs)?;
         if keys.is_some() && ranks.interleave().is_some() {
             bail!("a replicated group keeps nothing: it has nothing to share with a pooled tier");
         }
@@ -538,6 +608,7 @@ impl<E: Run> KernScheduler<E> {
             buckets = ?BUCKETS.iter().filter(|&&b| b <= policy.max_seqs).collect::<Vec<_>>(),
             rows = plan.rows,
             step = %plan.step.name,
+            widen = ?plan.wide.as_ref().map(|(w, f)| format!("`{}` at {} rows after {} / {} accepted", f.name, w.rows, w.up, w.stay)),
             prefill = match plan.chunk.emits {
                 Some(_) => format!("`{}`, emits the first token", plan.chunk.name),
                 None => format!("`{}`, state only", plan.chunk.name),
@@ -858,6 +929,7 @@ impl<E: Run> KernScheduler<E> {
             checkpointed: device / page * page,
             parts,
             admitted: t0,
+            wide: false,
         };
         self.checkpoint(&mut seq)?;
         if let Some(tok) = first {
@@ -1026,7 +1098,7 @@ impl<E: Run> KernScheduler<E> {
         if self.running.is_empty() {
             return Ok(());
         }
-        let rows = self.plan.rows;
+        let rows = self.plan.rows_for(self.running.iter().map(|s| s.wide));
         let t0 = Instant::now();
         let max_seqs = self.policy.max_seqs;
         // Each sequence feeds its next token `rows` times; a speculative
@@ -1046,10 +1118,11 @@ impl<E: Run> KernScheduler<E> {
         let running = std::mem::take(&mut self.running);
         for (i, mut s) in running.into_iter().enumerate() {
             let toks: Vec<u32> = out[i].iter().map(|&t| t as u32).collect();
+            // The first token is the next input's answer; the rest are
+            // accepted drafts.
+            let accepted = toks.len().saturating_sub(1);
+            s.wide = self.plan.wants_wide(rows, accepted as u64);
             if let Some(c) = &mut self.counters {
-                // The first token is the next input's answer; the rest are
-                // accepted drafts.
-                let accepted = toks.len().saturating_sub(1);
                 for p in &mut c.num_accepted_tokens_per_pos[..accepted] {
                     *p += 1;
                 }
@@ -1235,7 +1308,7 @@ mod tests {
     }
 
     fn check(m: &Manifest, page: usize, rows: Option<u64>, seqs: usize) -> Result<Plan> {
-        Plan::check(&Protocol::check(&verify(m.clone())?)?, page, 4, rows, seqs)
+        Plan::check(&Protocol::check(&verify(m.clone())?)?, page, 4, rows, None, seqs)
     }
 
     fn rejects(m: &Manifest, page: usize, rows: Option<u64>, what: &str) {
@@ -1266,6 +1339,53 @@ mod tests {
         // The plain step on the same manifest, on request.
         let p = check(&speculative(), 16, Some(1), 4).unwrap();
         assert_eq!((p.rows, p.step.name.as_str(), p.max_seqs), (1, "decode", 4));
+    }
+
+    /// `speculative` plus a second round: 8 rows for one
+    /// sequence, with its own tokens output and the shared count.
+    fn two_rounds() -> Manifest {
+        let mut v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&speculative()).unwrap()).unwrap();
+        v["buffers"]["verify_tokens8"] =
+            serde_json::json!({"kind": "output", "dtype": "i64", "shape": ["seqs", 8], "fill": "tokens"});
+        v["programs"]["round8"] = serde_json::json!({"batch": {"groups": 1, "rows": 8}, "calls": [
+            {"op": "accept", "args": [{"buf": "verify_tokens8"}, {"buf": "nacc"}]}]});
+        Manifest::from_json(&v.to_string()).unwrap()
+    }
+
+    fn widened(m: &Manifest, page: usize, rows: u64, widen: Widen) -> Result<Plan> {
+        Plan::check(&Protocol::check(&verify(m.clone())?)?, page, 4, Some(rows), Some(widen), 4)
+    }
+
+    #[test]
+    fn widening() {
+        let w = Widen { rows: 8, up: 3, stay: 3 };
+        let p = widened(&two_rounds(), 16, 4, w).unwrap();
+        assert_eq!(
+            (p.rows, p.step.name.as_str(), p.wide.as_ref().map(|(_, f)| f.name.as_str())),
+            (4, "round", Some("round8"))
+        );
+        // Leases and counters are sized for the wider shape; 8 rows fit once in 8.
+        assert_eq!((p.headroom(), p.counters().map(|c| c.num_spec_tokens), p.max_seqs), (7, Some(7), 1));
+        // Up after every draft of a narrow round, stay while 3 of 7 land.
+        assert_eq!(
+            (p.wants_wide(4, 2), p.wants_wide(4, 3), p.wants_wide(8, 3), p.wants_wide(8, 2)),
+            (false, true, true, false)
+        );
+        let p = widened(&two_rounds(), 16, 4, Widen { stay: 6, ..w }).unwrap();
+        assert!(!p.wants_wide(8, 5) && p.wants_wide(8, 6));
+        // A batch widens only when all of it does.
+        assert_eq!((p.rows_for([true, true].into_iter()), p.rows_for([true, false].into_iter())), (8, 4));
+        assert_eq!(check(&two_rounds(), 16, Some(4), 4).unwrap().rows_for([true].into_iter()), 4);
+        let rejects = |w: Widen, what: &str| {
+            let e = format!("{:#}", widened(&two_rounds(), 16, 4, w).unwrap_err());
+            assert!(e.contains(what), "{e}");
+        };
+        rejects(Widen { rows: 4, ..w }, "must be wider");
+        rejects(Widen { up: 4, ..w }, "more than a round drafts");
+        rejects(Widen { stay: 8, ..w }, "more than a round drafts");
+        rejects(Widen { rows: 6, ..w }, "no program takes one sequence of 6 rows");
+        let e = format!("{:#}", widened(&two_rounds(), 4, 4, w).unwrap_err());
+        assert!(e.contains("exceed the 4-token pad page"), "{e}");
     }
 
     #[test]

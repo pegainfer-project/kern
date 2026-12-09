@@ -146,7 +146,8 @@ fn instance(store: &Arc<Mutex<Store>>, seed: u64, pooled: bool) -> Instance {
     let log = Arc::new(Mutex::new(Log::default()));
     let fake = Fake { store: Arc::clone(store), log: Arc::clone(&log), rand: Rand(seed | 1), later: VecDeque::new() };
     let keys = pooled.then(|| Keys::new(&[b"plain", b"weights"]));
-    let sched = KernScheduler::new(ranks, fake, Policy { chunk: None, max_seqs: 4, rows: None }, keys).unwrap();
+    let sched =
+        KernScheduler::new(ranks, fake, Policy { chunk: None, max_seqs: 4, rows: None, widen: None }, keys).unwrap();
     let mut live = spawn_scheduler("pooled", sched);
     let steps = live.handle.take_steps().unwrap();
     Instance { live, steps, log }

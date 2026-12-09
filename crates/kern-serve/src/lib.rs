@@ -142,6 +142,23 @@ pub struct ServeOpts {
     #[arg(long)]
     pub rows: Option<u64>,
 
+    /// A wider row shape (another round the manifest declares) a sequence
+    /// steps with after a round at `--rows` that accepted `--widen-up`
+    /// drafts, for as long as its rounds there accept `--widen-stay`; a
+    /// batch steps wide only when all of it does
+    #[arg(long, requires = "rows")]
+    pub widen: Option<u64>,
+
+    /// With `--widen`: drafts a round at `--rows` accepts to widen the next
+    /// (default: all of them)
+    #[arg(long, requires = "widen")]
+    pub widen_up: Option<u64>,
+
+    /// With `--widen`: drafts a wide round accepts to stay wide (default:
+    /// `--widen-up`)
+    #[arg(long, requires = "widen")]
+    pub widen_stay: Option<u64>,
+
     /// Serve as the head of several processes: HTTP, scheduler and every
     /// process's accounting, waiting at this host:port for the others to
     /// join — the later stages of a cut manifest (`kern cut`), or ranks
@@ -390,7 +407,11 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
         };
         return launch(load, served_name, model_path, o.port, samples, parser);
     }
-    let policy = Policy { chunk: o.chunk.map(|c| c as usize), max_seqs: o.max_seqs, rows: o.rows };
+    let widen = o.widen.zip(o.rows).map(|(wide, rows)| {
+        let up = o.widen_up.unwrap_or(rows.saturating_sub(1));
+        scheduler::Widen { rows: wide, up, stay: o.widen_stay.unwrap_or(up) }
+    });
+    let policy = Policy { chunk: o.chunk.map(|c| c as usize), max_seqs: o.max_seqs, rows: o.rows, widen };
     let load = move || -> Result<(KernScheduler, scheduler::Facts)> {
         let t0 = Instant::now();
         let joined = executor::head(&manifest, &weights, &load, listen.as_deref())?;
