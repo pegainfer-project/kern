@@ -48,9 +48,9 @@
 //!   land past the sequence's position and the next step overwrites them,
 //!   the paged state's free rollback. Whether a round beats a plain step
 //!   at a given batch size is the operator's call (`--rows`), not the
-//!   scheduler's; so is a wider round a sequence steps with while its
-//!   rounds keep accepting (`--widen`), which a batch takes only when all
-//!   of it does;
+//!   scheduler's; so is a wider round a sequence starts with and steps
+//!   with while its rounds keep accepting (`--widen`), which a batch takes
+//!   only when all of it does;
 //! - prefix reuse: a finished sequence's KV lives on as snapshots
 //!   (`Ranks::checkpoint` / `retire`, indexed by their tokens in a `Prefix`
 //!   tree over every rank), and a new prompt starts from the
@@ -929,7 +929,7 @@ impl<E: Run> KernScheduler<E> {
             checkpointed: device / page * page,
             parts,
             admitted: t0,
-            wide: false,
+            wide: true,
         };
         self.checkpoint(&mut seq)?;
         if let Some(tok) = first {

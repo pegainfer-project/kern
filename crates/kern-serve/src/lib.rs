@@ -143,9 +143,9 @@ pub struct ServeOpts {
     pub rows: Option<u64>,
 
     /// A wider row shape (another round the manifest declares) a sequence
-    /// steps with after a round at `--rows` that accepted `--widen-up`
-    /// drafts, for as long as its rounds there accept `--widen-stay`; a
-    /// batch steps wide only when all of it does
+    /// starts with and keeps while its rounds there accept `--widen-stay`
+    /// drafts, and returns to after a round at `--rows` that accepted
+    /// `--widen-up`; a batch steps wide only when all of it does
     #[arg(long, requires = "rows")]
     pub widen: Option<u64>,
 
