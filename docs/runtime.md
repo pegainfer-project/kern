@@ -360,6 +360,14 @@ are unchanged; collectives are on lane 0 only (verifier) and still go to the com
 range of calls (the harness, `kern test`) stays serial on lane 0 in list order: the list
 order is a valid serial order, and the verifier's no-race rule makes it equal to any concurrent one.
 
+**Branches (2026-12-09).** A manifest whose calls run on a flag (manifest.md, Branches) loads a runtime
+kernel (`branch.ptx`) and one more stream. Under capture, at a branch the runtime creates a conditional
+handle on the capture's graph, launches the kernel that copies the flag into it, adds an IF node with two
+bodies after the stream's current dependencies and moves the stream onto it, then captures each arm into
+its body on the extra stream (lane 0's BLAS handles' sizes, a workspace of its own). Launch by launch
+(eager `enqueue`, the harness's ranges) the host waits for the stream, reads the flag and issues only
+the calls it names. Under the tracer, the kernels inside an arm are not keyed to their calls.
+
 Tracing runs the same lanes. Eagerly the tracer tags each call as it is issued. Under capture each
 kernel node is keyed to the call that added it by the node's local id, which a kernel record of the
 graph exec carries (the low half of CUPTI's graph node id; instantiation keeps local ids), so a

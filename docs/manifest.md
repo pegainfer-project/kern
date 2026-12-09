@@ -350,6 +350,32 @@ A call may name a `"lane": n` (default 0) and `"after": [l, …]` (default empty
 - How the runtime carries it out (a stream per side lane with its own cuBLAS handles and workspaces, an
   event recorded and waited for per `after` before a call) is in runtime.md, Lanes.
 
+## Branches: calls that run on a flag
+
+A call may name `"on": {"flag": f, "set": b}`: it runs only when the first i32 of buffer `f` is nonzero
+(`set: true`) or zero (`set: false`). A call may also see some vars at other values,
+`"vars": {v: expr, …}`, each an expression over the program's vars:
+
+```json
+{"label": "dspark.decide", "op": "dspark_decide", "args": [{"buf": "d.rs.lqmax"}, …, {"buf": "d.wide"}, …]},
+{"label": "markov.s7.state_concat", "op": "…", "args": […], "on": {"flag": "d.wide", "set": true}},
+…
+{"label": "spec.splice_verify", "op": "spec_splice_verify_b8", "args": […],
+ "on": {"flag": "d.wide", "set": false}, "vars": {"tokens": {"mul": ["seqs", 8]}}},
+…
+```
+
+- A run of consecutive calls on one flag is one two-way branch; within it the calls of either arm keep
+  their list order. An earlier call of the program writes the flag; no call of the branch does.
+- Branch calls run on lane 0 with no `after`: a fork or a join around a branch sits outside it.
+- After the branch, what is written is what both arms wrote.
+- `vars` shapes everything a call's launches compute from vars (grids, `when` ranges, scalar args), so
+  an arm can run a narrower round over the program's buffers. Its values stay within the vars' bounds.
+- Under a graph a branch is a CUDA IF node with an else body: a runtime kernel hands the node the flag
+  and each arm is captured into its body, so a replay runs one arm and the host never waits. Launch by
+  launch the runtime reads the flag and issues the arm it names. `kern cut` refuses a program that
+  branches.
+
 ## 权重：`bind`
 
 权重的 ground truth 是模型自己的 HF checkpoint（一堆 safetensors shard），
@@ -595,6 +621,9 @@ logits 与 token 与整份逐位同（serve.md「流水线」）。
     read it, at the granularity of the whole buffer or state, offsets ignored; a call on a side lane
     calls no collective, takes no peer buffer, and touches no buffer or state any peer buffer is `of`.
     The error names both calls, the resource and the side that writes.
+15. branches: a flag is an i32 buffer written before its branch and not inside it; branch calls run
+    on lane 0 with no `after`; after a branch only what both arms wrote counts as written; a call's
+    `vars` names declared vars and stays within their bounds at the vars' upper bounds.
 
 反序列化层已拒绝：未知字段（包括实参对象里的未知键）、重复名字、非法
 参数类型串。
@@ -609,6 +638,12 @@ runtime crate 的 phase-2 校验。唯一一条 runtime 替 verifier 查的 kern
 地址会把发起的 GPU 卡死到整机重启（GB300 实测），而 verifier 看不见
 SASS。簇内 barrier 的 `UTCBAR.2CTA.MULTICAST` 不碰全局内存，放行
 （MegaMoE 用它）。没有 cuobjdump 就拒绝装载。
+
+## v7 gains branches (2026-12-09)
+
+A call gains an optional `on` / `vars` (see Branches) and the verifier a rule 15. The change only adds:
+a manifest without them reads as before and serializes no new fields, so `schema_version` stays and the
+golden is regenerated in place.
 
 ## v7 gains lanes (2026-11-05)
 

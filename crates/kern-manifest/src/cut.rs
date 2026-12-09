@@ -97,6 +97,9 @@ pub fn cut(m: &Verified, at: &[usize]) -> Result<Vec<Verified>, CutErrors> {
                 errs.push(format!("program `{name}` has {} calls; it cannot be cut before call {last}", p.calls.len()));
             }
         }
+        if p.calls.iter().any(|c| c.on.is_some()) {
+            errs.push(format!("program `{name}` branches on a flag; a pipeline stage cannot hold half a branch"));
+        }
     }
     if !errs.is_empty() {
         return Err(CutErrors(errs));

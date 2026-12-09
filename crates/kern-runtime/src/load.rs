@@ -286,6 +286,12 @@ impl Runtime {
             stage,
         };
 
+        let branching = manifest
+            .programs
+            .values()
+            .any(|p| p.calls.iter().any(|c| c.on.is_some()))
+            .then(|| crate::exec::Branching::load(&ctx))
+            .transpose()?;
         let joins = [join_event()?, join_event()?];
         let provision = Provision { tokens: pool.pages() as u64 * page, seq_slots: pool.slots() as u64 };
         let rt = Runtime {
@@ -300,6 +306,7 @@ impl Runtime {
             blt,
             workspace,
             lanes,
+            branching,
             provision,
             budget: Budget { pages: pool.pages(), slots: pool.slots() },
             pool: Arc::new(pool),

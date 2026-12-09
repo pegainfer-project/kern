@@ -22,6 +22,8 @@ fn call(letter: usize) -> Call {
         args: vec![Arg::Buf { buf: BUFS[letter % BUFS.len()].to_string(), offset: 0 }],
         lane: 0,
         after: Vec::new(),
+        vars: Default::default(),
+        on: None,
     }
 }
 

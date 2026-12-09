@@ -447,9 +447,27 @@
           ],
           "description": "The lane the call runs on (default `0`, the program's own lane): calls on one lane run in list order, calls on different lanes side by side unless `after` orders them, e.g. `1`. Cross-rank work stays on lane 0."
         },
+        "on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/On"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Run only when the first i32 of buffer `flag`, as an earlier call left it, is nonzero (`set: true`) or zero (`set: false`), e.g. `{\"flag\": \"wide\", \"set\": true}`. A run of consecutive calls on one flag is a two-way branch: a conditional node under a graph, a host read of the flag launch by launch. Lane 0 only."
+        },
         "op": {
           "description": "Name of the op called, e.g. `\"attn\"`.",
           "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Expr"
+          },
+          "description": "Vars this call sees at other values, each an expression over the program's vars, e.g. `{\"tokens\": {\"mul\": [\"seqs\", 8]}}`: an arm that runs fewer rows than the program's batch.",
+          "type": "object"
         }
       },
       "required": [
@@ -1707,6 +1725,25 @@
       "required": [
         "source",
         "sha256"
+      ],
+      "type": "object"
+    },
+    "On": {
+      "additionalProperties": false,
+      "description": "The flag a call runs on, e.g. `{\"flag\": \"wide\", \"set\": true}`.",
+      "properties": {
+        "flag": {
+          "description": "An i32 buffer an earlier call of the program writes, e.g. `\"wide\"`.",
+          "type": "string"
+        },
+        "set": {
+          "description": "Run when the flag is nonzero (`true`) or zero (`false`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "flag",
+        "set"
       ],
       "type": "object"
     },

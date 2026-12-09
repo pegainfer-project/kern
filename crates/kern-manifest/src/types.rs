@@ -1615,6 +1615,22 @@ pub struct Call {
     /// Lanes whose calls listed before this one all finish before it starts, e.g. `[0]` to fork a side lane off the program's lane or `[1]` to join one back; lane 0 with no earlier call is the program's start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<u8>,
+    /// Vars this call sees at other values, each an expression over the program's vars, e.g. `{"tokens": {"mul": ["seqs", 8]}}`: an arm that runs fewer rows than the program's batch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, Expr>,
+    /// Run only when the first i32 of buffer `flag`, as an earlier call left it, is nonzero (`set: true`) or zero (`set: false`), e.g. `{"flag": "wide", "set": true}`. A run of consecutive calls on one flag is a two-way branch: a conditional node under a graph, a host read of the flag launch by launch. Lane 0 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<On>,
+}
+
+/// The flag a call runs on, e.g. `{"flag": "wide", "set": true}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct On {
+    /// An i32 buffer an earlier call of the program writes, e.g. `"wide"`.
+    pub flag: String,
+    /// Run when the flag is nonzero (`true`) or zero (`false`).
+    pub set: bool,
 }
 
 fn is_zero_u8(v: &u8) -> bool {

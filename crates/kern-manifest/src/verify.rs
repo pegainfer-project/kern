@@ -962,10 +962,55 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             }
         }
         let mut written = initially_written.clone();
+        // The branch the calls are in: its flag and what each arm has written.
+        let mut arms: Option<(&str, [BTreeSet<&str>; 2])> = None;
         for (i, c) in p.calls.iter().enumerate() {
             let ctx = match &c.label {
                 Some(l) => format!("program `{pname}` call #{i} ({l})"),
                 None => format!("program `{pname}` call #{i}"),
+            };
+            if arms.as_ref().is_some_and(|(f, _)| c.on.as_ref().map(|o| o.flag.as_str()) != Some(*f)) {
+                let (_, [a, b]) = arms.take().expect("checked");
+                written = a.intersection(&b).copied().collect();
+            }
+            for (v, e) in &c.vars {
+                match m.vars.get(v) {
+                    None => errs.push(format!("{ctx}: overrides unknown var `{v}`")),
+                    Some(decl) => {
+                        check_expr(e, m, &mut used_vars, &mut errs, &ctx);
+                        if let Ok(x) = e.eval(&vars_max) {
+                            if x > decl.max {
+                                errs.push(format!(
+                                    "{ctx}: var `{v}` overridden to {x} at var upper bounds, past its max {}",
+                                    decl.max
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(on) = &c.on {
+                if c.lane != 0 || !c.after.is_empty() {
+                    errs.push(format!("{ctx}: a call on a flag runs on lane 0 after nothing but the call before it"));
+                }
+                if arms.is_none() {
+                    match m.buffers.get(&on.flag) {
+                        None => errs.push(format!("{ctx}: unknown flag buffer `{}`", on.flag)),
+                        Some(b) if b.dtype != DType::I32 => {
+                            errs.push(format!("{ctx}: flag buffer `{}` is {}, not i32", on.flag, b.dtype))
+                        }
+                        Some(_) if !written.contains(on.flag.as_str()) => {
+                            errs.push(format!("{ctx}: flag buffer `{}` is read before ever being written", on.flag))
+                        }
+                        Some(_) => {}
+                    }
+                    arms = Some((on.flag.as_str(), [written.clone(), written.clone()]));
+                }
+            }
+            let flag = arms.as_ref().map(|(f, _)| *f);
+            let written = match (&mut arms, &c.on) {
+                (Some((_, sets)), Some(on)) => &mut sets[on.set as usize],
+                _ => &mut written,
             };
             let Some(op) = m.ops.get(&c.op) else {
                 errs.push(format!("{ctx}: unknown op `{}`", c.op));
@@ -1051,6 +1096,9 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                                 BufferKind::Input | BufferKind::Weight | BufferKind::Source | BufferKind::Peer
                             ) {
                                 errs.push(format!("{actx}: op writes to read-only {} buffer `{buf}`", b.kind));
+                            }
+                            if flag == Some(buf.as_str()) {
+                                errs.push(format!("{actx}: writes flag buffer `{buf}` inside the branch on it"));
                             }
                             written.insert(buf.as_str());
                             actually_written.insert(buf.as_str());
