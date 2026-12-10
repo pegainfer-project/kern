@@ -64,6 +64,8 @@ def one(a, manifest: Path, seed: int) -> dict:
     finally:
         stop(p)
     s = json.loads((out / "summary.json").read_text()) if (out / "summary.json").exists() else {}
+    if not s and rc is not None:
+        raise RuntimeError(f"the check exited {rc} without a verdict: see {out / 'check.out'}")
     f = s.get("first_fail") or ({"t": a.timeout, "phase": "check", "detail": f"the check did not finish in {a.timeout:.0f}s"} if not s else None)
     return {"candidate": manifest.stem, "seed": seed, "rc": rc, "load_s": round(load, 1),
             "caught_s": round(load + f["t"], 1) if f else None, "phase": f and f["phase"], "detail": f and f["detail"][:160],
