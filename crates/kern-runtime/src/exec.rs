@@ -589,7 +589,10 @@ impl Runtime {
         cuda_check(r, "cuGraphInstantiateWithFlags")?;
         // Left to upload at launch, an IF node's arm that has never run
         // keeps every launch of the other arm on a slow path.
-        cuda_check(unsafe { sys::cuGraphUpload(exec, self.stream.cu_stream()) }, "cuGraphUpload")?;
+        if let Err(e) = cuda_check(unsafe { sys::cuGraphUpload(exec, self.stream.cu_stream()) }, "cuGraphUpload") {
+            unsafe { sys::cuGraphExecDestroy(exec) };
+            return Err(e);
+        }
         Ok((exec, kernels))
     }
 
@@ -599,7 +602,9 @@ impl Runtime {
 
     /// Replay into the capture the compute stream is in, keeping per
     /// kernel node, by its local id, the call that added it. `seen` is the
-    /// nodes the capture's graph held before.
+    /// nodes the capture's graph held before. A branch's arms capture into
+    /// the IF node's bodies, so their kernels are keyed to no call, nor is
+    /// the kernel that sets the node's condition.
     fn replay_counted(
         &self,
         prog: &CompiledProgram,
@@ -612,7 +617,10 @@ impl Runtime {
             let Some((_, graph)) = self.capturing()? else {
                 bail!(Cuda, "the compute stream left its capture while a program was replayed into it");
             };
-            calls.extend(new_kernel_nodes(graph, &mut seen)?.into_iter().map(|n| (n, c as u32)));
+            let added = new_kernel_nodes(graph, &mut seen)?;
+            if prog.guards[c].is_none() {
+                calls.extend(added.into_iter().map(|n| (n, c as u32)));
+            }
             Ok(())
         })?;
         Ok(calls)
@@ -890,9 +898,20 @@ impl Runtime {
     }
 
     /// Whether call `c` of `prog` runs now, issued launch by launch: a
-    /// call on a flag runs when the flag says so.
-    pub(crate) fn runs(&self, prog: &CompiledProgram, c: usize) -> Result<bool> {
-        prog.guards[c].map_or(Ok(true), |g| Ok(self.flag(g.flag)? == g.set))
+    /// call on a flag runs when the flag says so. `read` keeps the flag the
+    /// branch `c` is in was read at, since no arm writes it: one read per
+    /// branch, not per call.
+    pub(crate) fn runs(&self, prog: &CompiledProgram, c: usize, read: &mut Option<(u64, bool)>) -> Result<bool> {
+        let Some(g) = prog.guards[c] else {
+            *read = None;
+            return Ok(true);
+        };
+        let set = match *read {
+            Some((f, set)) if f == g.flag => set,
+            _ => self.flag(g.flag)?,
+        };
+        *read = Some((g.flag, set));
+        Ok(set == g.set)
     }
 
     fn stream_of(&self, lane: usize) -> &Arc<CudaStream> {

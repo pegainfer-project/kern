@@ -1505,3 +1505,58 @@ fn a_call_overrides_declared_vars_within_their_bounds() {
     v["programs"]["decode"]["calls"][3]["vars"] = serde_json::json!({"tokens": {"mul": ["tokens", 2]}});
     assert_err(v, "overridden to 256 at var upper bounds, past its max 128");
 }
+
+#[test]
+fn a_call_overrides_vars_to_at_least_one() {
+    let mut v = branched();
+    v["programs"]["decode"]["calls"][3]["vars"] = serde_json::json!({"tokens": 0});
+    assert_err(v.clone(), "overridden to 0 at var lower bounds, below 1");
+    v["programs"]["decode"]["calls"][3]["vars"] = serde_json::json!({"tokens": {"mul": ["tokens", u64::MAX]}});
+    assert_err(v, "override does not evaluate at var bounds: arithmetic overflow");
+}
+
+#[test]
+fn a_flag_counts_as_a_use_of_its_buffer() {
+    let mut v = branched();
+    v["buffers"]["flag"]["kind"] = "input".into();
+    v["programs"]["decode"]["calls"].as_array_mut().unwrap().remove(1);
+    v["ops"].as_object_mut().unwrap().remove("decide");
+    check(v).unwrap();
+}
+
+#[test]
+fn a_flag_is_not_a_source() {
+    let mut v = branched();
+    v["buffers"]["flag"] =
+        serde_json::json!({"dtype": "i32", "shape": [1], "kind": "source", "bind": [{"tensor": "flag"}]});
+    v["programs"]["decode"]["calls"].as_array_mut().unwrap().remove(1);
+    v["ops"].as_object_mut().unwrap().remove("decide");
+    assert_err(v, "flag buffer `flag` is a source");
+}
+
+#[test]
+fn a_derive_program_does_not_branch() {
+    let mut v = branched();
+    v["programs"]["decode"]["derive"] = true.into();
+    assert_err(v, "a `derive` program runs every call once; it cannot branch on a flag");
+}
+
+#[test]
+fn a_collective_does_not_run_in_a_branch() {
+    let mut v = branched();
+    v["topology"] = serde_json::json!({"groups": {"tp": 2}});
+    v["ops"]["ar"] = serde_json::json!({"params": ["in buffer<bf16>", "out buffer<bf16>", "i32", "i32"],
+                                         "impl": {"launches": [{"entry": "extern:nccl_allreduce_bf16"}]}});
+    v["programs"]["decode"]["calls"][3] = serde_json::json!({"op": "ar",
+        "args": [{"buf": "h"}, {"buf": "y"}, {"i32": 64}, {"rank": "tp"}], "on": {"flag": "flag", "set": false}});
+    assert_err(v, "op `ar` is a collective; ranks may disagree on the flag");
+}
+
+#[test]
+fn a_flag_written_on_a_side_lane_is_joined_before_its_branch() {
+    let mut v = branched();
+    v["programs"]["decode"]["calls"][1]["lane"] = 1.into();
+    v["programs"]["decode"]["calls"][1]["after"] = serde_json::json!([0]);
+    v["programs"]["decode"]["calls"][4]["after"] = serde_json::json!([1]);
+    assert_err(v, "both touch buffer `flag` and neither runs after the other");
+}

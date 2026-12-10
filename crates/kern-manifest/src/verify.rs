@@ -978,18 +978,34 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                     None => errs.push(format!("{ctx}: overrides unknown var `{v}`")),
                     Some(decl) => {
                         check_expr(e, m, &mut used_vars, &mut errs, &ctx);
-                        if let Ok(x) = e.eval(&vars_max) {
-                            if x > decl.max {
-                                errs.push(format!(
-                                    "{ctx}: var `{v}` overridden to {x} at var upper bounds, past its max {}",
-                                    decl.max
-                                ));
+                        match (e.eval(&vars_min), e.eval(&vars_max)) {
+                            (Err(EvalError::UnknownVar(_)), _) | (_, Err(EvalError::UnknownVar(_))) => {}
+                            (Err(err), _) | (_, Err(err)) => {
+                                errs.push(format!("{ctx}: var `{v}` override does not evaluate at var bounds: {err}"))
+                            }
+                            (Ok(lo), Ok(hi)) => {
+                                if lo < Var::MIN {
+                                    errs.push(format!(
+                                        "{ctx}: var `{v}` overridden to {lo} at var lower bounds, below {}",
+                                        Var::MIN
+                                    ));
+                                }
+                                if hi > decl.max {
+                                    errs.push(format!(
+                                        "{ctx}: var `{v}` overridden to {hi} at var upper bounds, past its max {}",
+                                        decl.max
+                                    ));
+                                }
                             }
                         }
                     }
                 }
             }
             if let Some(on) = &c.on {
+                used_buffers.insert(on.flag.clone());
+                if p.derive {
+                    errs.push(format!("{ctx}: a `derive` program runs every call once; it cannot branch on a flag"));
+                }
                 if c.lane != 0 || !c.after.is_empty() {
                     errs.push(format!("{ctx}: a call on a flag runs on lane 0 after nothing but the call before it"));
                 }
@@ -999,6 +1015,10 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
                         Some(b) if b.dtype != DType::I32 => {
                             errs.push(format!("{ctx}: flag buffer `{}` is {}, not i32", on.flag, b.dtype))
                         }
+                        Some(b) if b.kind == BufferKind::Source => errs.push(format!(
+                            "{ctx}: flag buffer `{}` is a source, freed once weights are derived",
+                            on.flag
+                        )),
                         Some(_) if !written.contains(on.flag.as_str()) => {
                             errs.push(format!("{ctx}: flag buffer `{}` is read before ever being written", on.flag))
                         }
@@ -1018,9 +1038,16 @@ fn diagnostics(m: &Manifest) -> Vec<String> {
             };
             used_ops.insert(c.op.clone());
             let has_extern = op.imp.launches.iter().any(|l| l.is_extern());
-            if p.derive && op.imp.launches.iter().any(|l| l.entry().starts_with("extern:nccl")) {
+            let collective = op.imp.launches.iter().any(|l| l.entry().starts_with("extern:nccl"));
+            if p.derive && collective {
                 errs.push(format!(
                     "{ctx}: a `derive` program runs before any group is joined; op `{}` is a collective",
+                    c.op
+                ));
+            }
+            if c.on.is_some() && collective {
+                errs.push(format!(
+                    "{ctx}: op `{}` is a collective; ranks may disagree on the flag, so it cannot run in a branch",
                     c.op
                 ));
             }

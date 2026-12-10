@@ -485,13 +485,24 @@ struct PinnedCheck<'a> {
 impl PinnedCheck<'_> {
     /// `cublasLtMatmulAlgoCheck` the launch's algorithm at the shapes its
     /// args take with every var at its lower bound and at its upper one, the
-    /// `when` var held to the launch's range.
+    /// `when` var held to the launch's range. A `when` var the call
+    /// overrides with an expression cannot be held; a bound where the
+    /// expression falls outside the range is one the launch never runs at.
     fn check(&self, algo: &Pinned, slots: &[Slot], when: Option<&When>, vars: &BTreeMap<&str, CExpr>) -> Result<()> {
         let range = when.map(|w| Ok::<_, Error>((var_expr(vars, &w.var)?, w))).transpose()?;
         for high in [false, true] {
             let mut v = if high { self.maxima.to_vec() } else { vec![Var::MIN; self.maxima.len()] };
-            if let Some((CExpr::Var(i), w)) = &range {
-                v[*i] = if high { v[*i].min(w.max.unwrap_or(u64::MAX)) } else { v[*i].max(w.min.unwrap_or(0)) };
+            match &range {
+                Some((CExpr::Var(i), w)) => {
+                    v[*i] = if high { v[*i].min(w.max.unwrap_or(u64::MAX)) } else { v[*i].max(w.min.unwrap_or(0)) }
+                }
+                Some((e, w)) => {
+                    let x = e.eval(&Dense(v.clone()))?;
+                    if x < w.min.unwrap_or(0) || x > w.max.unwrap_or(u64::MAX) {
+                        continue;
+                    }
+                }
+                None => {}
             }
             let at = Dense(v);
             let vals = slots

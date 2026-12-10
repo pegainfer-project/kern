@@ -367,10 +367,14 @@ A call may name `"on": {"flag": f, "set": b}`: it runs only when the first i32 o
 
 - A run of consecutive calls on one flag is one two-way branch; within it the calls of either arm keep
   their list order. An earlier call of the program writes the flag; no call of the branch does.
-- Branch calls run on lane 0 with no `after`: a fork or a join around a branch sits outside it.
+- Branch calls run on lane 0 with no `after`: a fork or a join around a branch sits outside it. A flag
+  written on a side lane is joined before the branch reads it.
+- The flag is not a `source` buffer (freed once weights are derived). A `derive` program does not branch,
+  and no collective runs inside a branch: ranks may disagree on the flag.
 - After the branch, what is written is what both arms wrote.
 - `vars` shapes everything a call's launches compute from vars (grids, `when` ranges, scalar args), so
-  an arm can run a narrower round over the program's buffers. Its values stay within the vars' bounds.
+  an arm can run a narrower round over the program's buffers. Its values stay within the vars' bounds
+  (at least 1, at most the var's `max`) and evaluate without overflow.
 - Under a graph a branch is a CUDA IF node with an else body: a runtime kernel hands the node the flag
   and each arm is captured into its body, so a replay runs one arm and the host never waits. Launch by
   launch the runtime reads the flag and issues the arm it names. `kern cut` refuses a program that
@@ -621,9 +625,11 @@ logits 与 token 与整份逐位同（serve.md「流水线」）。
     read it, at the granularity of the whole buffer or state, offsets ignored; a call on a side lane
     calls no collective, takes no peer buffer, and touches no buffer or state any peer buffer is `of`.
     The error names both calls, the resource and the side that writes.
-15. branches: a flag is an i32 buffer written before its branch and not inside it; branch calls run
-    on lane 0 with no `after`; after a branch only what both arms wrote counts as written; a call's
-    `vars` names declared vars and stays within their bounds at the vars' upper bounds.
+15. branches: a flag is an i32 buffer, not a `source`, written before its branch and not inside it;
+    branch calls run on lane 0 with no `after` and call no collective; a `derive` program does not
+    branch; after a branch only what both arms wrote counts as written; a call's `vars` names declared
+    vars and evaluates, without overflow, to at least 1 at the vars' lower bounds and at most the
+    var's `max` at their upper bounds. Rule 14 counts a branch's flag as read by each of its calls.
 
 反序列化层已拒绝：未知字段（包括实参对象里的未知键）、重复名字、非法
 参数类型串。

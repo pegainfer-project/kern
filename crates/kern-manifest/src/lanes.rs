@@ -58,7 +58,8 @@ fn touches<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(Resource<'a>, bool)> {
         }
     });
     let scratch = (!op.imp.scratch.is_empty()).then_some((Resource::Scratch(c.op.as_str()), true));
-    let merged = args.chain(scratch).fold(BTreeMap::new(), |mut acc, (r, w)| {
+    let flag = c.on.as_ref().map(|on| (Resource::Buffer(on.flag.as_str()), false));
+    let merged = args.chain(scratch).chain(flag).fold(BTreeMap::new(), |mut acc, (r, w)| {
         *acc.entry(r).or_insert(false) |= w;
         acc
     });

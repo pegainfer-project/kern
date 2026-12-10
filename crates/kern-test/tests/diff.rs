@@ -226,3 +226,24 @@ fn what_a_once_program_writes_is_a_load_time_constant() {
     assert_eq!(constants(&m, &once).into_iter().collect::<Vec<_>>(), ["table"]);
     assert!(constants(&m, &[]).is_empty());
 }
+
+#[test]
+fn a_call_that_changes_its_flag_or_vars_is_a_span() {
+    let a = vec![call(0), call(2)];
+    let mut on = a.clone();
+    on[1].on = Some(kern_manifest::types::On { flag: "u".into(), set: true });
+    assert_eq!(align(&a, &on, &changed()), vec![Span { a: 1..2, b: 1..2 }]);
+    let mut vars = a.clone();
+    vars[1].vars = BTreeMap::from([("tokens".to_string(), kern_manifest::types::Expr::Const(1))]);
+    assert_eq!(align(&a, &vars, &changed()), vec![Span { a: 1..2, b: 1..2 }]);
+}
+
+#[test]
+fn a_call_on_a_flag_reads_it() {
+    use kern_test::diff::{access, frontier_inputs};
+    let mut m = (*Fixture::default().manifest()).clone();
+    m.programs.get_mut("decode").unwrap().calls[0].on =
+        Some(kern_manifest::types::On { flag: "flag".into(), set: true });
+    assert!(access(&m, "decode", 0..1).reads.contains("flag"));
+    assert!(frontier_inputs(&m, "decode", 0..1).contains("flag"));
+}
