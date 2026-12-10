@@ -423,13 +423,14 @@ class Gate:
     def solo(self, phase: str, a: Ask, n: int | None = None, cold: bool = True) -> None:
         self.send(phase, [a], n, alone=cold)
 
-    def lengths(self, phase: str, ns) -> None:
+    def lengths(self, phase: str, ns, cold: bool = True) -> None:
+        """Each length's prompt by itself; `cold`: and nothing else running."""
         for n in ns:
             a = self.rec.length(n)
             if a is None:
                 self.judge.record(phase, f"len/{n}", "FAIL", f"the recording answers no prompt of {n} tokens: record it (record.py --lengths {n})")
             else:
-                self.solo(phase, a)
+                self.solo(phase, a, cold=cold)
 
 
 def edges(values, lo: int, hi: int) -> list[int]:
@@ -500,7 +501,7 @@ def run_phases(g: Gate, tier: str, log) -> dict:
     # 8. a long prompt beside a decoding batch
     side = threading.Thread(target=lambda: g.send("long_mixed", [pool[i % len(pool)] for i in range(16)], 64))
     side.start()
-    g.lengths("long_mixed", [2 * s.chunk + 1])
+    g.lengths("long_mixed", [2 * s.chunk + 1], cold=False)
     side.join()
     mark("long_mixed")
 

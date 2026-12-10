@@ -58,6 +58,42 @@ def test_an_answer_wandering_past_its_replays_fails_under_load_but_not_alone():
     assert j.wanders[("pool/0", 0)] > 0.069
 
 
+def test_most_answers_served_alone_reproducing_exactly_hold_the_rest_to_exact():
+    import check
+    e = gate.Entry("short/2", "short", [{"ids": [1, 2]}], 2, [5, 6], [-0.5, -0.1], [{5: -0.5}, {6: -0.1}])
+    j, log = gate.Judge(0.0, 0.2), []
+    for _ in range(8):
+        j.compare("solo", gate.Ask(e), gate.Answer([5, 6], [-0.5, -0.1], [{5: -0.5}, {6: -0.1}]), 2, alone=True)
+    j.compare("solo", gate.Ask(e), gate.Answer([5, 6], [-0.5, -0.12], [{5: -0.5}, {6: -0.12}]), 2, alone=True)
+    check.settle(j, "solo", log.append)
+    assert j.exact and j.budget == 1.0 and [v.verdict for v in j.verdicts][-1] == "FAIL"
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 6], [-0.5, -0.12]), 2, alone=False)
+    assert j.verdicts[-1].verdict == "same"
+
+
+def test_a_changed_build_is_not_held_exact_and_too_few_alone_answers_decide_nothing():
+    import check
+    e = gate.Entry("short/2", "short", [{"ids": [1, 2]}], 2, [5, 6], [-0.5, -0.1], [{5: -0.5}, {6: -0.1}])
+    few, changed = gate.Judge(0.0, 0.2), gate.Judge(0.0, 0.2)
+    for _ in range(7):
+        few.compare("solo", gate.Ask(e), gate.Answer([5, 6], [-0.5, -0.1], [{}, {}]), 2, alone=True)
+    for _ in range(9):
+        changed.compare("solo", gate.Ask(e), gate.Answer([5, 6], [-0.5, -0.11], [{}, {}]), 2, alone=True)
+    for j in (few, changed):
+        check.settle(j, "solo", lambda m: None)
+    assert not few.exact and not changed.exact and not any(v.verdict == "FAIL" for v in few.verdicts + changed.verdicts)
+
+
+def test_a_length_served_beside_other_requests_is_judged_under_load():
+    e = gate.Entry("len/301", "len", [{"at": 0, "n": 301}], 24, list(range(24)), [0.0] * 24, [{}] * 24)
+    g = gate.Gate(None, gate.Recording({}, list(range(400)), {e.key: e}), gate.Judge(0.0, 0.2, exact=True), None, gate.Shape())
+    sent = []
+    g.send = lambda phase, asks, n=None, alone=False: sent.append(alone)
+    g.lengths("long_mixed", [301], cold=False)
+    g.lengths("long", [301])
+    assert sent == [False, True]
+
+
 def test_exact_fails_any_drift_on_an_answer_served_alone():
     e = gate.Entry("short/2", "short", [{"ids": [1, 2]}], 2, [5, 6], [-0.5, -0.1], [{5: -0.5}, {6: -0.1}])
     j = gate.Judge(0.0, 0.2, exact=True)
