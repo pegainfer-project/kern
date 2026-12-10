@@ -65,10 +65,11 @@ pub fn op_changes(ma: &Manifest, mb: &Manifest) -> BTreeMap<String, &'static str
 /// both sides.
 pub fn align(pa: &[Call], pb: &[Call], changed: &BTreeMap<String, &str>) -> Vec<Span> {
     let key = |c: &Call, side: &str| {
+        let call = json!([c.args, c.on, c.vars]);
         if changed.contains_key(&c.op) {
-            format!("{}@{side}#{}", c.op, json!(c.args))
+            format!("{}@{side}#{call}", c.op)
         } else {
-            format!("{}#{}", c.op, json!(c.args))
+            format!("{}#{call}", c.op)
         }
     };
     let ka: Vec<String> = pa.iter().map(|c| key(c, "A")).collect();
@@ -139,6 +140,7 @@ pub fn access(m: &Manifest, prog: &str, calls: Range<usize>) -> Access {
     let mut acc = Access::default();
     for c in &m.programs[prog].calls[calls] {
         let op = &m.ops[&c.op];
+        acc.reads.extend(c.on.iter().map(|on| on.flag.clone()));
         for (arg, p) in c.args.iter().zip(&op.params) {
             match (arg, p) {
                 (Arg::Buf { buf, .. }, ParamType::Buf { dir, .. }) => {
@@ -178,6 +180,7 @@ pub fn frontier_inputs(m: &Manifest, prog: &str, calls: Range<usize>) -> BTreeSe
     let mut inputs = BTreeSet::new();
     for c in &m.programs[prog].calls[calls] {
         let op = &m.ops[&c.op];
+        inputs.extend(c.on.iter().map(|on| on.flag.clone()).filter(|f| !written.contains(f)));
         for (arg, p) in c.args.iter().zip(&op.params) {
             if let (Arg::Buf { buf, .. }, ParamType::Buf { dir, .. }) = (arg, p) {
                 let (name, is_state) = target(m, buf);

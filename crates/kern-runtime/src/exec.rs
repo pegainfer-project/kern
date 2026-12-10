@@ -35,15 +35,23 @@
 //! capture keys each kernel node to its call. Running a range
 //! of calls (the harness, the profiler) stays on lane 0 in list order,
 //! which verify made equal to any concurrent run.
+//!
+//! A run of calls on one flag (manifest.md, Branches) is a two-way branch.
+//! Under capture it becomes an IF node with an else body: a runtime kernel
+//! hands the node's handle the flag, then each arm is captured into its
+//! body on a stream of its own, so the replayed graph runs one arm and
+//! the host never waits. Issued eagerly, the host reads the flag and
+//! issues the arm it names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
+use std::ops::Range;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cudarc::cublaslt::CudaBlasLT;
-use cudarc::driver::{sys, CudaContext, CudaStream};
+use cudarc::driver::{sys, CudaContext, CudaModule, CudaStream};
 
 use crate::compile::{CompiledProgram, Dense, Launch, LaunchKind, RVal, Slot};
 use crate::cublas::{gemm_bf16_tn, gemm_bf16_tn_f32, gemm_bf16_tn_pinned, gemm_fp8_tn, Workspace};
@@ -252,6 +260,34 @@ impl Drop for Lanes {
         for &ev in &self.events {
             unsafe { sys::cuEventDestroy_v2(ev) };
         }
+    }
+}
+
+/// What branches run on: the kernel that hands a conditional node its
+/// flag, and the stream the arms are captured from.
+pub(crate) struct Branching {
+    _module: Arc<CudaModule>,
+    set: sys::CUfunction,
+    body: Arc<CudaStream>,
+    blt: CudaBlasLT,
+    workspace: Workspace,
+}
+
+unsafe impl Send for Branching {}
+unsafe impl Sync for Branching {}
+
+impl Branching {
+    pub(crate) fn load(ctx: &Arc<CudaContext>) -> Result<Branching> {
+        let module = ctx.load_module(cudarc::nvrtc::Ptx::from_src(include_str!("branch.ptx")))?;
+        let set = module.load_function("kern_branch_set")?.cu_function();
+        let body = ctx.new_stream()?;
+        Ok(Branching {
+            _module: module,
+            set,
+            blt: CudaBlasLT::new(body.clone())?,
+            workspace: Workspace::new(&body)?,
+            body,
+        })
     }
 }
 
@@ -551,6 +587,12 @@ impl Runtime {
         let r = unsafe { sys::cuGraphInstantiateWithFlags(&mut exec, graph, 0) };
         unsafe { sys::cuGraphDestroy(graph) };
         cuda_check(r, "cuGraphInstantiateWithFlags")?;
+        // Left to upload at launch, an IF node's arm that has never run
+        // keeps every launch of the other arm on a slow path.
+        if let Err(e) = cuda_check(unsafe { sys::cuGraphUpload(exec, self.stream.cu_stream()) }, "cuGraphUpload") {
+            unsafe { sys::cuGraphExecDestroy(exec) };
+            return Err(e);
+        }
         Ok((exec, kernels))
     }
 
@@ -560,7 +602,9 @@ impl Runtime {
 
     /// Replay into the capture the compute stream is in, keeping per
     /// kernel node, by its local id, the call that added it. `seen` is the
-    /// nodes the capture's graph held before.
+    /// nodes the capture's graph held before. A branch's arms capture into
+    /// the IF node's bodies, so their kernels are keyed to no call, nor is
+    /// the kernel that sets the node's condition.
     fn replay_counted(
         &self,
         prog: &CompiledProgram,
@@ -573,7 +617,10 @@ impl Runtime {
             let Some((_, graph)) = self.capturing()? else {
                 bail!(Cuda, "the compute stream left its capture while a program was replayed into it");
             };
-            calls.extend(new_kernel_nodes(graph, &mut seen)?.into_iter().map(|n| (n, c as u32)));
+            let added = new_kernel_nodes(graph, &mut seen)?;
+            if prog.guards[c].is_none() {
+                calls.extend(added.into_iter().map(|n| (n, c as u32)));
+            }
             Ok(())
         })?;
         Ok(calls)
@@ -700,7 +747,16 @@ impl Runtime {
         vars: &Dense,
         mut each: impl FnMut(usize, &dyn Fn() -> Result<()>) -> Result<()>,
     ) -> Result<()> {
-        for (c, (&(lo, hi), (lane, after))) in prog.call_ranges.iter().zip(&prog.lanes).enumerate() {
+        let n = prog.call_ranges.len();
+        let mut c = 0;
+        while c < n {
+            if let Some(g) = prog.guards[c] {
+                let end = (c..n).find(|&i| prog.guards[i].map(|h| h.flag) != Some(g.flag)).unwrap_or(n);
+                self.branch(prog, c..end, g.flag, vars, &mut each)?;
+                c = end;
+                continue;
+            }
+            let (lane, after) = &prog.lanes[c];
             for &from in after {
                 let ev = self.lanes.events[from];
                 cuda_check(unsafe { sys::cuEventRecord(ev, self.stream_of(from).cu_stream()) }, "cuEventRecord(lane)")?;
@@ -709,14 +765,153 @@ impl Runtime {
                     "cuStreamWaitEvent(lane)",
                 )?;
             }
-            each(c, &|| {
-                prog.launches[lo..hi].iter().try_for_each(|l| {
-                    self.launch_on(*lane, l, vars)
-                        .map_err(|e| Error::Call { context: l.ctx.clone(), source: Box::new(e) })
-                })
-            })?;
+            each(c, &|| self.issue_call(prog, c, self.lane(*lane), vars))?;
+            c += 1;
         }
         Ok(())
+    }
+
+    fn issue_call(
+        &self,
+        prog: &CompiledProgram,
+        c: usize,
+        on: (&Arc<CudaStream>, &CudaBlasLT, &Workspace),
+        vars: &Dense,
+    ) -> Result<()> {
+        let (lo, hi) = prog.call_ranges[c];
+        prog.launches[lo..hi].iter().try_for_each(|l| {
+            self.launch_with(on, l, vars).map_err(|e| Error::Call { context: l.ctx.clone(), source: Box::new(e) })
+        })
+    }
+
+    /// The calls `calls`, all on the flag at `flag`: under capture an IF
+    /// node whose bodies are the two arms, else the arm the flag names now.
+    fn branch(
+        &self,
+        prog: &CompiledProgram,
+        calls: Range<usize>,
+        flag: u64,
+        vars: &Dense,
+        each: &mut impl FnMut(usize, &dyn Fn() -> Result<()>) -> Result<()>,
+    ) -> Result<()> {
+        let Some(br) = &self.branching else {
+            bail!(Api, "a program branches but the runtime loaded no branching");
+        };
+        let arm = |set: bool| calls.clone().filter(move |&i| prog.guards[i].is_some_and(|g| g.set == set));
+        let stream = self.stream.cu_stream();
+        let Some((_, graph)) = self.capturing()? else {
+            let set = self.flag(flag)?;
+            return arm(set).try_for_each(|i| each(i, &|| self.issue_call(prog, i, self.lane(0), vars)));
+        };
+        let mut handle = 0;
+        cuda_check(
+            unsafe { sys::cuGraphConditionalHandleCreate(&mut handle, graph, self.ctx.cu_ctx(), 0, 0) },
+            "cuGraphConditionalHandleCreate",
+        )?;
+        let mut args = [(&raw const handle).cast_mut().cast::<c_void>(), (&raw const flag).cast_mut().cast()];
+        cuda_check(
+            unsafe {
+                sys::cuLaunchKernel(br.set, 1, 1, 1, 1, 1, 1, 0, stream, args.as_mut_ptr(), std::ptr::null_mut())
+            },
+            "cuLaunchKernel(branch flag)",
+        )?;
+        let mut status = sys::CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
+        let mut deps: *const sys::CUgraphNode = std::ptr::null();
+        let mut edges: *const sys::CUgraphEdgeData = std::ptr::null();
+        let mut ndeps = 0;
+        cuda_check(
+            unsafe {
+                sys::cuStreamGetCaptureInfo_v3(
+                    stream,
+                    &mut status,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut deps,
+                    &mut edges,
+                    &mut ndeps,
+                )
+            },
+            "cuStreamGetCaptureInfo",
+        )?;
+        let mut params: sys::CUgraphNodeParams = unsafe { std::mem::zeroed() };
+        params.type_ = sys::CUgraphNodeType::CU_GRAPH_NODE_TYPE_CONDITIONAL;
+        params.__bindgen_anon_1.conditional = sys::CUDA_CONDITIONAL_NODE_PARAMS {
+            handle,
+            type_: sys::CUgraphConditionalNodeType::CU_GRAPH_COND_TYPE_IF,
+            size: 2,
+            phGraph_out: std::ptr::null_mut(),
+            ctx: self.ctx.cu_ctx(),
+        };
+        let mut node: sys::CUgraphNode = std::ptr::null_mut();
+        cuda_check(
+            unsafe { sys::cuGraphAddNode_v2(&mut node, graph, deps, edges, ndeps, &mut params) },
+            "cuGraphAddNode(conditional)",
+        )?;
+        cuda_check(
+            unsafe {
+                sys::cuStreamUpdateCaptureDependencies_v2(
+                    stream,
+                    &mut node,
+                    std::ptr::null(),
+                    1,
+                    sys::CUstreamUpdateCaptureDependencies_flags::CU_STREAM_SET_CAPTURE_DEPENDENCIES as u32,
+                )
+            },
+            "cuStreamUpdateCaptureDependencies",
+        )?;
+        // The driver owns the bodies and points `phGraph_out` at them.
+        let bodies = unsafe {
+            let out = params.__bindgen_anon_1.conditional.phGraph_out;
+            [*out, *out.add(1)]
+        };
+        let body = (&br.body, &br.blt, &br.workspace);
+        for (g, set) in bodies.into_iter().zip([true, false]) {
+            cuda_check(
+                unsafe {
+                    sys::cuStreamBeginCaptureToGraph(
+                        br.body.cu_stream(),
+                        g,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                        sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL,
+                    )
+                },
+                "cuStreamBeginCaptureToGraph",
+            )?;
+            let issued = arm(set).try_for_each(|i| each(i, &|| self.issue_call(prog, i, body, vars)));
+            let mut out: sys::CUgraph = std::ptr::null_mut();
+            let end = unsafe { sys::cuStreamEndCapture(br.body.cu_stream(), &mut out) };
+            issued?;
+            cuda_check(end, "cuStreamEndCapture(branch arm)")?;
+        }
+        Ok(())
+    }
+
+    /// Whether the flag at `flag` is set, once everything issued has run.
+    fn flag(&self, flag: u64) -> Result<bool> {
+        self.lanes.synchronize();
+        self.stream.synchronize()?;
+        let mut v = 0i32;
+        cuda_check(unsafe { sys::cuMemcpyDtoH_v2((&raw mut v).cast(), flag, 4) }, "cuMemcpyDtoH(branch flag)")?;
+        Ok(v != 0)
+    }
+
+    /// Whether call `c` of `prog` runs now, issued launch by launch: a
+    /// call on a flag runs when the flag says so. `read` keeps the flag the
+    /// branch `c` is in was read at, since no arm writes it: one read per
+    /// branch, not per call.
+    pub(crate) fn runs(&self, prog: &CompiledProgram, c: usize, read: &mut Option<(u64, bool)>) -> Result<bool> {
+        let Some(g) = prog.guards[c] else {
+            *read = None;
+            return Ok(true);
+        };
+        let set = match *read {
+            Some((f, set)) if f == g.flag => set,
+            _ => self.flag(g.flag)?,
+        };
+        *read = Some((g.flag, set));
+        Ok(set == g.set)
     }
 
     fn stream_of(&self, lane: usize) -> &Arc<CudaStream> {
@@ -726,19 +921,27 @@ impl Runtime {
         }
     }
 
-    /// One launch on lane 0, the compute stream.
-    pub(crate) fn launch(&self, l: &Launch, vars: &Dense) -> Result<()> {
-        self.launch_on(0, l, vars)
-    }
-
-    fn launch_on(&self, lane: usize, l: &Launch, vars: &Dense) -> Result<()> {
-        let (stream, blt, workspace) = match lane {
+    fn lane(&self, lane: usize) -> (&Arc<CudaStream>, &CudaBlasLT, &Workspace) {
+        match lane {
             0 => (&self.stream, &self.blt, &self.workspace),
             l => {
                 let s = &self.lanes.side[l - 1];
                 (&s.stream, &s.blt, &s.workspace)
             }
-        };
+        }
+    }
+
+    /// One launch on lane 0, the compute stream.
+    pub(crate) fn launch(&self, l: &Launch, vars: &Dense) -> Result<()> {
+        self.launch_with(self.lane(0), l, vars)
+    }
+
+    fn launch_with(
+        &self,
+        (stream, blt, workspace): (&Arc<CudaStream>, &CudaBlasLT, &Workspace),
+        l: &Launch,
+        vars: &Dense,
+    ) -> Result<()> {
         if let Some((v, lo, hi)) = &l.when {
             if !(*lo..=*hi).contains(&v.eval(vars)?) {
                 return Ok(());

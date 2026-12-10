@@ -144,6 +144,8 @@ pub struct Runtime {
     workspace: Workspace,
     /// The side lanes the manifest's programs run calls on.
     lanes: exec::Lanes,
+    /// What a manifest whose programs branch on a flag runs them with.
+    branching: Option<exec::Branching>,
     /// What every `index_into` domain resolves against: the token slots a
     /// paged state holds, the sequence slots a per-sequence one.
     provision: Provision,

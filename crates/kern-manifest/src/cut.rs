@@ -98,6 +98,11 @@ pub fn cut(m: &Verified, at: &[usize]) -> Result<Vec<Verified>, CutErrors> {
             }
         }
     }
+    for (name, p) in &m.programs {
+        if p.calls.iter().any(|c| c.on.is_some()) {
+            errs.push(format!("program `{name}` branches on a flag; a pipeline stage cannot hold half a branch"));
+        }
+    }
     if !errs.is_empty() {
         return Err(CutErrors(errs));
     }

@@ -200,9 +200,12 @@ impl Runtime {
         self.require_nccl()?;
         let vars = Dense::check(&self.manifest, vars, &prog.vars, prog.batch_groups)?;
         self.ctx.bind_to_thread()?;
-        if lo < hi {
-            let (l0, _) = prog.call_ranges[lo];
-            let (_, l1) = prog.call_ranges[hi - 1];
+        let mut read = None;
+        for c in lo..hi {
+            if !self.runs(prog, c, &mut read)? {
+                continue;
+            }
+            let (l0, l1) = prog.call_ranges[c];
             for l in &prog.launches[l0..l1] {
                 self.launch(l, &vars).map_err(|e| Error::Call { context: l.ctx.clone(), source: Box::new(e) })?;
             }
@@ -237,9 +240,11 @@ impl Runtime {
         let events = Events::new(n + 1)?;
         let mut best = vec![f32::INFINITY; n];
         for _ in 0..iters.max(1) {
+            let mut read = None;
             events.record(0, &self.stream)?;
             for (di, &(l0, l1)) in prog.call_ranges[lo..hi].iter().enumerate() {
-                for l in &prog.launches[l0..l1] {
+                let skip = if self.runs(prog, lo + di, &mut read)? { 0 } else { l1 - l0 };
+                for l in &prog.launches[l0 + skip..l1] {
                     self.launch(l, &vars).map_err(|e| Error::Call { context: l.ctx.clone(), source: Box::new(e) })?;
                 }
                 events.record(di + 1, &self.stream)?;

@@ -217,11 +217,20 @@ pub(crate) struct CompiledProgram {
     pub(crate) call_ranges: Vec<(usize, usize)>,
     /// Per call, its lane and the lanes it runs after (manifest.md, Lanes).
     pub(crate) lanes: Vec<(usize, Vec<usize>)>,
+    /// Per call, the flag it runs on (manifest.md, Branches).
+    pub(crate) guards: Vec<Option<Guard>>,
     /// Per manifest var, whether any launch reads it: a run's vars must
     /// carry exactly these; the others are no part of the program.
     pub(crate) vars: Vec<bool>,
     /// Upper bound on the manifest's `axis: groups` var (`program.batch.groups`), if any.
     pub(crate) batch_groups: Option<u64>,
+}
+
+/// A call's flag: the device address of the i32 it reads and the value it runs on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Guard {
+    pub(crate) flag: u64,
+    pub(crate) set: bool,
 }
 
 impl Launch {
@@ -476,13 +485,24 @@ struct PinnedCheck<'a> {
 impl PinnedCheck<'_> {
     /// `cublasLtMatmulAlgoCheck` the launch's algorithm at the shapes its
     /// args take with every var at its lower bound and at its upper one, the
-    /// `when` var held to the launch's range.
-    fn check(&self, algo: &Pinned, slots: &[Slot], when: Option<&When>, vars: &BTreeMap<&str, usize>) -> Result<()> {
-        let range = when.map(|w| Ok::<_, Error>((var_index(vars, &w.var)?, w))).transpose()?;
+    /// `when` var held to the launch's range. A `when` var the call
+    /// overrides with an expression cannot be held; a bound where the
+    /// expression falls outside the range is one the launch never runs at.
+    fn check(&self, algo: &Pinned, slots: &[Slot], when: Option<&When>, vars: &BTreeMap<&str, CExpr>) -> Result<()> {
+        let range = when.map(|w| Ok::<_, Error>((var_expr(vars, &w.var)?, w))).transpose()?;
         for high in [false, true] {
             let mut v = if high { self.maxima.to_vec() } else { vec![Var::MIN; self.maxima.len()] };
-            if let Some((i, w)) = range {
-                v[i] = if high { v[i].min(w.max.unwrap_or(u64::MAX)) } else { v[i].max(w.min.unwrap_or(0)) };
+            match &range {
+                Some((CExpr::Var(i), w)) => {
+                    v[*i] = if high { v[*i].min(w.max.unwrap_or(u64::MAX)) } else { v[*i].max(w.min.unwrap_or(0)) }
+                }
+                Some((e, w)) => {
+                    let x = e.eval(&Dense(v.clone()))?;
+                    if x < w.min.unwrap_or(0) || x > w.max.unwrap_or(u64::MAX) {
+                        continue;
+                    }
+                }
+                None => {}
             }
             let at = Dense(v);
             let vals = slots
@@ -513,7 +533,8 @@ fn compile_programs(
     blt: &CudaBlasLT,
     derive: bool,
 ) -> Result<BTreeMap<String, CompiledProgram>> {
-    let vars: BTreeMap<&str, usize> = manifest.vars.keys().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+    let vars: BTreeMap<&str, CExpr> =
+        manifest.vars.keys().enumerate().map(|(i, s)| (s.as_str(), CExpr::Var(i))).collect();
     let maxima: Vec<u64> = manifest.vars.values().map(|v| v.max).collect();
     let pinned = PinnedCheck { blt, maxima: &maxima };
     let mut scan = MulticastScan::new();
@@ -528,17 +549,36 @@ fn compile_programs(
                 bail!(Manifest, "program `{pname}` {cctx}: unknown op");
             };
             let lo = launches.len();
-            compile_call(c, op, rop, &cctx, buffers, states, &vars, ranks, &pinned, &mut scan, &mut launches)
-                .map_err(|e| Error::Call { context: format!("program `{pname}` {cctx}"), source: Box::new(e) })?;
+            let at = |e| Error::Call { context: format!("program `{pname}` {cctx}"), source: Box::new(e) };
+            let seen = c
+                .vars
+                .iter()
+                .map(|(v, e)| Ok((v.as_str(), compile_expr(e, &vars)?)))
+                .collect::<Result<BTreeMap<_, _>>>()
+                .map_err(at)?;
+            let seen: BTreeMap<&str, CExpr> = vars.clone().into_iter().chain(seen).collect();
+            compile_call(c, op, rop, &cctx, buffers, states, &seen, ranks, &pinned, &mut scan, &mut launches)
+                .map_err(at)?;
             call_ranges.push((lo, launches.len()));
         }
+        let guards = calls
+            .iter()
+            .map(|c| {
+                c.on.as_ref()
+                    .map(|on| match buffers.get(&on.flag) {
+                        Some(b) => Ok(Guard { flag: b.ptr, set: on.set }),
+                        None => bail!(Manifest, "program `{pname}`: unknown flag buffer `{}`", on.flag),
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut used = vec![false; manifest.vars.len()];
         launches.iter().for_each(|l| l.mark(&mut used));
         let lanes = calls.iter().map(|c| (c.lane as usize, c.after.iter().map(|&l| l as usize).collect())).collect();
         let batch_groups = p.batch.as_ref().map(|b| b.groups);
         programs.insert(
             pname.clone(),
-            CompiledProgram { graph: p.graph, launches, call_ranges, lanes, vars: used, batch_groups },
+            CompiledProgram { graph: p.graph, launches, call_ranges, lanes, guards, vars: used, batch_groups },
         );
     }
     Ok(programs)
@@ -590,7 +630,7 @@ fn compile_call(
     cctx: &str,
     buffers: &BTreeMap<String, DeviceBuf>,
     states: &BTreeMap<String, DeviceBuf>,
-    vars: &BTreeMap<&str, usize>,
+    vars: &BTreeMap<&str, CExpr>,
     ranks: &Ranks,
     pinned: &PinnedCheck,
     scan: &mut MulticastScan,
@@ -737,13 +777,7 @@ fn compile_call(
         };
         let when = l
             .when()
-            .map(|w| {
-                Ok::<_, crate::Error>((
-                    CExpr::Var(var_index(vars, &w.var)?),
-                    w.min.unwrap_or(0),
-                    w.max.unwrap_or(u64::MAX),
-                ))
-            })
+            .map(|w| Ok::<_, crate::Error>((var_expr(vars, &w.var)?, w.min.unwrap_or(0), w.max.unwrap_or(u64::MAX))))
             .transpose()?;
         launches.push(Launch { kind, slots, when, ctx: format!("{cctx} launch #{li} (`{}`)", l.entry()) });
     }
@@ -759,7 +793,7 @@ fn pack_plan(
     op: &Op,
     rop: &ResolvedOp,
     ranks: &BTreeMap<String, u64>,
-    vars: &BTreeMap<&str, usize>,
+    vars: &BTreeMap<&str, CExpr>,
     li: usize,
 ) -> Result<PackPlan> {
     let mut fields = Vec::with_capacity(pack.fields.len());
@@ -790,7 +824,7 @@ fn pack_plan(
             FieldSrc::I64 { i64: v } => (lit(*v as u64), 8),
             FieldSrc::F32 { f32: v } => (lit(v.to_bits() as u64), 4),
             FieldSrc::U8 { u8: v } => (lit(*v as u64), 1),
-            FieldSrc::Var { var } => (Slot::Expr(CExpr::Var(var_index(vars, var)?)), 4),
+            FieldSrc::Var { var } => (Slot::Expr(var_expr(vars, var)?), 4),
             FieldSrc::Expr { expr } => (Slot::Expr(compile_expr(expr, vars)?), 4),
             FieldSrc::Rank { rank } => (lit(rank_index(ranks, rank)?), 4),
             FieldSrc::TensorMap { .. } => unreachable!("handled above"),
@@ -864,9 +898,9 @@ fn offset_into(b: &DeviceBuf, offset: u64, what: impl Fn() -> String) -> Result<
 
 /// Lower a scalar arg: literals and ranks finish now, vars and expressions
 /// become dense-indexed expressions.
-fn scalar_arg(arg: &Arg, vars: &BTreeMap<&str, usize>, ranks: &BTreeMap<String, u64>) -> Result<Slot> {
+fn scalar_arg(arg: &Arg, vars: &BTreeMap<&str, CExpr>, ranks: &BTreeMap<String, u64>) -> Result<Slot> {
     Ok(match arg {
-        Arg::Var { var } => Slot::Expr(CExpr::Var(var_index(vars, var)?)),
+        Arg::Var { var } => Slot::Expr(var_expr(vars, var)?),
         Arg::Expr { expr } => Slot::Expr(compile_expr(expr, vars)?),
         Arg::I32 { i32: v } => lit(*v as u32 as u64),
         Arg::I64 { i64: v } => lit(*v as u64),
@@ -888,10 +922,10 @@ fn lit(val: u64) -> Slot {
     Slot::Const(RVal { val, bytes: 0 })
 }
 
-fn compile_expr(e: &Expr, vars: &BTreeMap<&str, usize>) -> Result<CExpr> {
+fn compile_expr(e: &Expr, vars: &BTreeMap<&str, CExpr>) -> Result<CExpr> {
     Ok(match e {
         Expr::Const(c) => CExpr::Const(*c),
-        Expr::Var(var) => CExpr::Var(var_index(vars, var)?),
+        Expr::Var(var) => var_expr(vars, var)?,
         Expr::CeilDiv { ceil_div: (inner, c) } => {
             if *c == 0 {
                 bail!(Manifest, "expression: division by zero");
@@ -904,9 +938,9 @@ fn compile_expr(e: &Expr, vars: &BTreeMap<&str, usize>) -> Result<CExpr> {
     })
 }
 
-fn var_index(vars: &BTreeMap<&str, usize>, var: &str) -> Result<usize> {
+fn var_expr(vars: &BTreeMap<&str, CExpr>, var: &str) -> Result<CExpr> {
     match vars.get(var) {
-        Some(&i) => Ok(i),
+        Some(e) => Ok(e.clone()),
         None => bail!(Manifest, "unknown var `{var}`"),
     }
 }
