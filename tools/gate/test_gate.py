@@ -144,6 +144,43 @@ def test_a_recording_round_trips():
         assert json.loads(gzip.open(p, "rt").readline())["version"] == gate.VERSION
 
 
+def test_an_endpoint_refusing_logprobs_is_compared_by_tokens():
+    import http.server
+    import threading
+
+    class Spec(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def reply(self, code, body):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.reply(200, {"data": [{"id": "m"}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "logprobs" in body:
+                self.reply(400, {"error": {"message": "logprobs is not supported by this engine", "code": 400}})
+            else:
+                self.reply(200, {"choices": [{"token_ids": [5, 6], "logprobs": None}]})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spec)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        c = gate.Client(f"http://127.0.0.1:{server.server_address[1]}")
+        got = c.complete([1, 2], 2)
+        assert (c.scored, got.ids, got.lps) == (False, [5, 6], [])
+        w = ([5, 7], [-0.5, -0.1], [{5: -0.5}, {7: -0.1, 6: -0.3}])
+        assert gate.judge(w, got, 2, 0.25)[:2] == ("near_tie", "token 1: 6 vs 7, 0.2000 nats below (tie 0.2500)")
+    finally:
+        server.shutdown()
+
+
 def test_token_ids_come_back_from_the_wire():
     c = {"token_ids": [11, 12], "logprobs": {"token_logprobs": [-0.1, -0.2],
          "top_logprobs": [{"token_id:11": -0.1, "token_id:3": -2.0}, {"token_id:12": -0.2}]}}
