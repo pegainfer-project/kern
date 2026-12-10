@@ -131,6 +131,7 @@ def test_a_numeric_change_gets_the_budget_load_moves_the_replay_by():
     assert not gate.drift_verdict(hot, noise, ["solo", "ladder"], budget=1.0)[0]
     assert not gate.drift_verdict({"solo/alone": gate.Moments().add([0.04, 0.05] * 100)}, noise, ["solo"], budget=1.0)[0]
     assert gate.drift_verdict(noise, noise, ["solo", "ladder"], budget=0.0)[0]
+    assert not gate.drift_verdict({"long/load": gate.Moments().add([0.01] * 10)}, noise, ["long"], budget=1.0)[0]
 
 
 def test_a_recording_round_trips():

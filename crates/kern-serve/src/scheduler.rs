@@ -170,6 +170,15 @@ struct Plan {
     max_seqs: usize,
 }
 
+/// Whether driving `p` at `rows` per sequence (its widest when not asked),
+/// widened or not, scores what it draws: one token per sequence, from
+/// logits every forward that emits can read back.
+pub fn scores(p: &Protocol, rows: Option<u64>, widen: bool) -> bool {
+    rows.or(p.row_shapes().last().copied()) == Some(1)
+        && !widen
+        && p.forwards.iter().filter(|f| f.emits.is_some()).all(|f| f.logits.is_some())
+}
+
 impl Plan {
     /// `page` is the ranks' page in tokens (the pad page a step's rows
     /// must fit), `seqs_max` its sequences per rank, `want_rows` and
@@ -557,9 +566,7 @@ impl<E: Run> KernScheduler<E> {
         let counters = plan.counters();
         let stats = Stats::new(&counters);
         let every_page = !ranks.has_seq_state();
-        let scores = plan.rows == 1
-            && plan.wide.is_none()
-            && ranks.protocol().forwards.iter().filter(|f| f.emits.is_some()).all(|f| f.logits.is_some());
+        let scores = scores(ranks.protocol(), Some(plan.rows), plan.wide.is_some());
         let prefix = Prefix::new(ranks.page());
         let s = KernScheduler {
             ranks,
@@ -904,7 +911,7 @@ impl<E: Run> KernScheduler<E> {
             .filter(|&m| m > device && m >= start && m <= n_pre);
         let first = match mark {
             Some(m) => {
-                let first = self.prefill(&f, &row, &ids[..m], start, sampling, logprobs)?;
+                let first = self.prefill(&f, &row, &ids[..m], start, sampling, logprobs.filter(|_| m == n_pre))?;
                 self.keep_prompt(&mut row, &ids[..m], id, m > start)?;
                 match m < n_pre {
                     true => self.prefill(&f, &row, &ids[..n_pre], m, sampling, logprobs)?,

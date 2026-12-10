@@ -2,8 +2,8 @@
 """Candidate manifests that score the gate: the trusted Qwen3.8-27B
 manifest (kern-qwen38's sm103 example) with one historical bug class put
 back in (M01..M11), and the softmax scale of either attention off by a
-graded dose (G-*), the smallest of which stands for a numeric change a
-kernel may legitimately make. Every mutation is a pure function of the
+graded dose (G-*), from ×1.003 up: how small a numeric change the gate
+sees. Every mutation is a pure function of the
 manifest; `python3 mutants.py <base.json> <out dir>` writes them all and
 `index.json`, what triggers each."""
 

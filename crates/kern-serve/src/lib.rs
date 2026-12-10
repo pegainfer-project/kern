@@ -414,6 +414,7 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
         scheduler::Widen { rows: wide, up, stay: o.widen_stay.unwrap_or(up) }
     });
     let policy = Policy { chunk: o.chunk.map(|c| c as usize), max_seqs: o.max_seqs, rows: o.rows, widen };
+    let logprobs = scheduler::scores(&Protocol::check(&manifest)?, o.rows, widen.is_some());
     let load = move || -> Result<(KernScheduler, scheduler::Facts)> {
         let t0 = Instant::now();
         let joined = executor::head(&manifest, &weights, &load, listen.as_deref())?;
@@ -424,7 +425,7 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
         let facts = sched.facts();
         Ok((sched, facts))
     };
-    launch(load, served_name, model_path, o.port, samples, true, parser)
+    launch(load, served_name, model_path, o.port, samples, logprobs, parser)
 }
 
 /// State slots a rank holds for `seats` running sequences: the pad's and

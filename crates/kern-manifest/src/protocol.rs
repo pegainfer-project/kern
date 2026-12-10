@@ -255,26 +255,27 @@ fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logi
         Dim::Const(v) => *v,
         Dim::Var(_) => return None,
     };
-    fn dirs<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(&'a str, Option<Dir>)> {
+    fn dirs<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(&'a str, u64, Option<Dir>)> {
         let op = m.ops.get(&c.op);
         c.args
             .iter()
             .enumerate()
             .filter_map(|(j, a)| match a {
-                Arg::Buf { buf, offset: 0 } => {
-                    Some((buf.as_str(), op.and_then(|op| op.params.get(j)).and_then(|p| p.dir())))
+                Arg::Buf { buf, offset } => {
+                    Some((buf.as_str(), *offset, op.and_then(|op| op.params.get(j)).and_then(|p| p.dir())))
                 }
                 _ => None,
             })
             .collect()
     }
     let writes =
-        |c: &Call, b: &str| dirs(m, c).iter().any(|(n, d)| *n == b && matches!(d, Some(Dir::Out | Dir::InOut)));
+        |c: &Call, b: &str| dirs(m, c).iter().any(|(n, _, d)| *n == b && matches!(d, Some(Dir::Out | Dir::InOut)));
     let at = p.calls.iter().rposition(|c| writes(c, tokens))?;
-    let (name, dtype) = dirs(m, &p.calls[at]).into_iter().find_map(|(n, d)| {
+    let (name, dtype) = dirs(m, &p.calls[at]).into_iter().find_map(|(n, offset, d)| {
         let b = buf(n)?;
         let scores = matches!(b.dtype, DType::Bf16 | DType::F16 | DType::F32);
-        (d == Some(Dir::In) && scores && b.shape.len() == 2 && b.shape[1] == Dim::Const(vocab)).then_some((n, b.dtype))
+        let whole = offset == 0 && d == Some(Dir::In) && b.shape.len() == 2 && b.shape[1] == Dim::Const(vocab);
+        (scores && whole).then_some((n, b.dtype))
     })?;
     let untouched = p.calls[at + 1..].iter().all(|c| !writes(c, name));
     (width == 1 && untouched).then(|| Logits { buf: name.to_string(), dtype, vocab })

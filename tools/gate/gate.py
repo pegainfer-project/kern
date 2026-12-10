@@ -363,8 +363,10 @@ def total(by: dict[str, Moments], keep=lambda k: True) -> Moments:
 def versus(got: Moments, limit: float, noise: Moments, scale: float, sigmas: float) -> tuple[bool, str]:
     """`got`'s mean drift past `limit` by more than `sigmas` standard errors
     (its own and `noise`'s, scaled as the limit is) is a FAIL."""
-    if got.n == 0 or noise.n == 0:
-        return True, f"{got.n} positions against {noise.n}"
+    if got.n == 0:
+        return True, f"no positions against {noise.n}"
+    if noise.n == 0:
+        return False, f"{got.n} positions and no calibrated noise to hold them to: calibrate on this tier (check.py --calibrate --tier ...)"
     se = math.hypot(got.se, scale * noise.se)
     z = (got.mean - limit) / se if se > 0 else (math.inf if got.mean > limit else 0.0)
     return z <= sigmas, f"{got.mean:.3e} over {got.n} positions, limit {limit:.3e} ({z:+.1f} SE)"
@@ -390,12 +392,16 @@ def drift_verdict(got: dict[str, Moments], noise: dict[str, Moments], phases, bu
 @dataclass
 class Shape:
     """What the server is cut to (its flags and manifest) and the integers
-    its manifest is built from."""
+    its manifest is built from. Batch sizes are tried at every power of two
+    and its 3/2 up to `max_seqs`, where graph buckets usually sit."""
     max_seqs: int = 128
-    buckets: tuple = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128)
     chunk: int = 8192
     slots: int = 258
     dictionary: frozenset = frozenset()
+
+    @property
+    def buckets(self) -> set[int]:
+        return {n for b in (2, 3) for k in range(20) if (n := b << k >> 1) <= self.max_seqs} | {self.max_seqs}
 
 
 @dataclass
@@ -428,7 +434,7 @@ class Gate:
         for n in ns:
             a = self.rec.length(n)
             if a is None:
-                self.judge.record(phase, f"len/{n}", "FAIL", f"the recording answers no prompt of {n} tokens: record it (record.py --lengths {n})")
+                self.judge.record(phase, f"len/{n}", "FAIL", f"the recording answers no prompt of {n} tokens: record it (record.py --extend --lengths {n})")
             else:
                 self.solo(phase, a, cold=cold)
 

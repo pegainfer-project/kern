@@ -384,6 +384,10 @@ fn a_forward_is_scored_from_the_logits_its_draw_reads() {
     // Written again after the draw, they are not what it drew from.
     decode(&mut m).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}"#));
     assert_eq!(logits(&m), None);
+    // Even in part, past an offset.
+    decode(&mut m).calls.pop();
+    decode(&mut m).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits", "offset": 64}]}"#));
+    assert_eq!(logits(&m), None);
     // Nor are scores over anything but the table the tokens index.
     let mut m2 = plain();
     m2.buffers = m.buffers.clone();

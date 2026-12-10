@@ -37,7 +37,7 @@ tool call 的解析器按 manifest 的 `chat.tool_parser` 选（manifest.md「�
 
 当前钉在 infront `dc9626c0` / vLLM `6e6d799e`（2026-12-07），之前是 pegainfer-frontend。infront 在
 `ServeOptions` 里声明引擎能做什么：流水线（pp）和 prefill 层（dp）不给 logprobs、没有 sampling fills 的 manifest
-不采样，HTTP 层就把这类请求 400 掉（组 scheduler 的 logprobs 见下文"logprobs"）（原来 kern 自己的 `refuse.rs` 删了）；`history: History::Boundary`，
+不采样，HTTP 层就把这类请求 400 掉（组 scheduler 的 logprobs 见下文 "logprobs"）（原来 kern 自己的 `refuse.rs` 删了）；`history: History::Boundary`，
 chat 层渲染一次量出 `Request::history_tokens`（见下文"带循环状态"一条）。之前是 `History::Marks`，
 另外对最近 8 轮各渲染一次给 `history_marks` 供池化层探；2026-10-28 起池化层在 prompt 的每个页边界探
 mark，不再需要前端说更早的轮次在哪，这 8 次渲染省掉（下文「池化 KV 层」）；停止原因并进
@@ -1243,20 +1243,20 @@ coverage correlates 0.98 with `sm_active_permille`; a window no kernel covers re
 Joined to steps: decode 81–84% SM active, 2.5% tensor, 5.1–5.4 TB/s DRAM read; prefill 88% SM
 active, 56% tensor, 1.7 TB/s read.
 
-## logprobs（2026-12-10，GB300 单卡，Qwen3.8-27B）
+## logprobs (2026-12-10, one GB300, Qwen3.8-27B)
 
-`logprobs` / `top_logprobs`（≤20）和 `return_tokens_as_token_ids` 在组 scheduler（`KernScheduler`）下可用，任意并发。分数取自抽 token 那一步读的同一个 logits 缓冲区，设备上跑的 program 不变：
+`logprobs` / `top_logprobs` (up to 20) and `return_tokens_as_token_ids` work under the group scheduler (`KernScheduler`) at any concurrency. The scores come from the logits buffer the draw reads; the device program is unchanged.
 
-- protocol 从 dataflow 认出这个缓冲区（`Forward.logits`）：写 `tokens` 的那个调用的 `[seqs, vocab]` 浮点输入，之后没有调用再写它。认不出来的 manifest、`rows > 1`（投机）或 widen 的方案，带 logprobs 的请求按 `Unsupported` 拒掉。
-- 要分数的 cell 由 `Staged` 记下行号，只有持有输出的 rank（`q % stride == 0`）在 `Item.scores` 里要；executor 程序跑完后一次 `read_buffer_at` 拷回这几行，在主机上多线程算 log-softmax（f32 exp、f64 求和）、rank、前 k 个（`logprobs.rs`）。
-- prefill 只对最后一行算 lm_head，所以首 token 有分数，`prompt_logprobs` 一律拒绝。
-- 64 并发、每条都要 top-20 时总时间 +27%；不要分数的请求不受影响。实测选中的 token 总是 top-1。
+- The protocol finds that buffer by dataflow (`Forward.logits`): the `[seqs, vocab]` float input of the call that writes `tokens`, which no later call writes at any offset. Whether a plan scores is settled before the server starts (`scheduler::scores`): one row per sequence, not widened, every emitting forward with readable logits. Otherwise the endpoint does not declare the capability and HTTP refuses logprobs with a 400, as for pp and dp.
+- `Staged` records the rows of the cells that asked; only the rank holding the output (`q % stride == 0`) asks in `Item.scores`. After the program, the executor copies those rows back in one `read_buffer_at`, and the host computes log-softmax (f32 exp, f64 sum), rank and top k on threads (`logprobs.rs`).
+- Prefill computes lm_head for the last row only, so the first generated token is scored but `prompt_logprobs` is refused. A prompt split at a kept-prefix mark is scored on its last part.
+- 64 concurrent requests all asking for top-20 take 27% longer; requests that do not ask are unaffected. The chosen token was always the top-1.
 
-用途是 `tools/gate`：只走 HTTP 的精度检查，录一次可信端点的 token 和前 20，之后只拿被测地址和录制文件就能判（见 `tools/gate/README.md`）。
+It exists for `tools/gate`, an accuracy gate over HTTP only: record a trusted endpoint's tokens and top 20 once, then judge any endpoint from its URL and the recording (`tools/gate/README.md`).
 
 ## 没做（按需要加）
 
 span 长的预算 policy（K5 D2：按稠密 / attention 预算定 c，现在是 `--chunk` 上限）、抢占 / 动态页分配、
 投机 round 下的采样（rejection sampling；投机 manifest 不带 sampling fills，要 draw 的请求 400）、`prompt_logprobs` / echo
-与 pp、dp、投机方案下的 logprobs（pp / dp 在 HTTP 层按 400 拒掉并点名参数，infront 的 `Capabilities`；组 scheduler 拒的经 vLLM wire 只会变成 500）、
+与 pp、dp、投机 / widen 方案下的 logprobs（HTTP 层按 400 拒掉并点名参数，infront 的 `Capabilities`）、
 bs 2–16 的 split-KV decode、步间 host 空转（token 反馈进图）。

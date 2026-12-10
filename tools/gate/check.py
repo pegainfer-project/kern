@@ -12,6 +12,7 @@ later check is held to.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import sys
@@ -52,9 +53,9 @@ def main() -> int:
     ap.add_argument("--tier", choices=["fast", "full"], default="fast")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--manifest", type=Path, help="the candidate's manifest: its integers are lengths and batch sizes to try")
-    ap.add_argument("--max-seqs", type=int, default=128)
+    ap.add_argument("--max-seqs", type=int, required=True, help="the server's concurrent sequences: the ladder climbs to it")
     ap.add_argument("--chunk", type=int, default=None, help="the server's prefill chunk (default: the recording's)")
-    ap.add_argument("--slots", type=int, default=258)
+    ap.add_argument("--slots", type=int, required=True, help="the server's state slots: churn takes twice as many prompts")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--exact", action="store_true", help="the candidate claims the recording's numerics: an answer served alone must match it exactly (default: once most do)")
     mode.add_argument("--changed", action="store_true", help="the candidate changes numerics on purpose: judge it on the budget even if most answers served alone match exactly")
@@ -100,6 +101,8 @@ def main() -> int:
 
     g.after_phase = after
     log(f"seed={seed} tier={a.tier} model={client.model} record={a.record.name}")
+    if client.model != rec.header.get("model"):
+        log(f"  the endpoint serves {client.model!r}, the recording is of {rec.header.get('model')!r}")
     marks = gate.run_phases(g, a.tier, log)
     vs = judge.verdicts
     drift = gate.total(gate.moments(vs))
@@ -107,6 +110,8 @@ def main() -> int:
     summary = {
         "seed": seed, "tier": a.tier, "exact": judge.exact, "declared": "exact" if a.exact else "changed" if a.changed else None,
         "budget": judge.budget, "marks": marks,
+        "record": {"sha256": hashlib.sha256(a.record.read_bytes()).hexdigest(), "calibrations": (rec.header.get("noise") or {}).get("runs", 0),
+                   "tie": tie, "wander": wander},
         "comparisons": sum(v.phase != "drift" for v in vs), "scored": sum(v.scored for v in vs),
         "same": sum(v.verdict == "same" for v in vs), "near_tie": sum(v.verdict == "near_tie" for v in vs),
         "fail": len(fails), "first_fail": fails[0].__dict__ if fails else None,
@@ -118,8 +123,10 @@ def main() -> int:
     log(json.dumps({k: v for k, v in summary.items() if k != "first_fail"}))
     if fails:
         log(f"FIRST FAIL t={fails[0].t}s {fails[0].phase} {fails[0].key}: {fails[0].detail}")
-    if a.calibrate:
-        calibrate(a.record, rec, vs, judge)
+    if a.calibrate and fails:
+        log(f"not calibrated: the trusted endpoint failed {len(fails)} times; a run that fails is no measure of its noise")
+    elif a.calibrate:
+        calibrate(a.record, rec, vs, judge, {"seed": seed, "tier": a.tier})
     return 1 if fails else 0
 
 
@@ -143,22 +150,23 @@ def settle(judge: gate.Judge, phase: str, log) -> None:
                      f"({off.verdict}, max drift {max(off.drift, default=0):.2e}): a numeric change in a state only some requests reach", alone=True)
 
 
-def calibrate(path: Path, rec: gate.Recording, vs: list[gate.Verdict], judge: gate.Judge) -> None:
+def calibrate(path: Path, rec: gate.Recording, vs: list[gate.Verdict], judge: gate.Judge, run: dict) -> None:
     """Add this run's drift by phase, its near-tie gaps, each position's
     slack and each ask's wander to the recording's noise; the near-tie
-    bound is half again the widest gap seen."""
+    bound is half again the widest gap seen. Every bound is a maximum over
+    the runs: each run can only widen them, so only clean runs count."""
     for (key, p), m in judge.slack.items():
         e = rec.entries[key]
         e.slack[p] = max(e.slack.get(p, 0.0), m)
     for (key, j), m in judge.wanders.items():
         e = rec.entries[key]
         e.wander[j] = max(e.wander.get(j, 0.0), m)
-    old = rec.header.get("noise") or {"runs": 0, "drift": {}, "gaps": []}
+    old = rec.header.get("noise") or {"runs": 0, "drift": {}, "gaps": [], "of": []}
     drift = {k: gate.Moments(*m) for k, m in old["drift"].items()}
     for v in vs:
         drift[gate.cls(v)] = drift.get(gate.cls(v), gate.Moments()).add(v.drift)
     gaps = old["gaps"] + [v.gap for v in vs if v.gap is not None]
-    rec.header["noise"] = {"runs": old["runs"] + 1, "drift": {k: [m.n, m.s, m.ss] for k, m in drift.items()},
+    rec.header["noise"] = {"runs": old["runs"] + 1, "of": old.get("of", []) + [run], "drift": {k: [m.n, m.s, m.ss] for k, m in drift.items()},
                            "gaps": gaps, "tie": 1.5 * max(gaps, default=0.0) or 0.1,
                            "wander": max((m for e in rec.entries.values() for m in e.wander.values()), default=gate.REQUEST_FLOOR)}
     gate.save(path, rec)

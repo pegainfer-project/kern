@@ -24,7 +24,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--chunk", type=int, default=8192, help="the prefill chunk: every length up to a page past it is recorded")
     ap.add_argument("--longest", type=int, default=131073)
-    ap.add_argument("--slots", type=int, default=258, help="state slots: churn needs twice as many prompts")
+    ap.add_argument("--slots", type=int, required=True, help="the served state slots: churn needs twice as many prompts")
     ap.add_argument("--lengths", type=int, nargs="*", default=[], help="more prompt lengths to answer")
     ap.add_argument("--manifest", type=Path, nargs="*", default=[], help="manifests whose integers past a chunk are lengths to answer too")
     ap.add_argument("--extend", action="store_true", help="add what --out lacks to it (same corpus and seed), keeping its answers and its calibration")
