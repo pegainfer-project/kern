@@ -127,7 +127,7 @@ impl Run for Fake {
                 n => self.later.push_back((n - 1, l)),
             }
         }
-        Ok(vec![Answer { tokens, counts: Vec::new(), landed }])
+        Ok(vec![Answer { tokens, landed, ..Answer::default() }])
     }
 }
 

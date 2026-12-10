@@ -13,7 +13,8 @@ use tracing::info;
 
 use crate::{Caller, Vars};
 
-/// The first prefill chunk and `steps` decode steps: after every call
+/// The last prefill chunk, the one whose logits pick the first generated
+/// token (the chunks before it run undumped), and `steps` decode steps: after every call
 /// whose label equals or ends with one of `labels`, the buffer that call
 /// writes (live rows) lands in `dir` as `<tag>.<point>.bin`, `point`
 /// being the label minus its last `.part`; then the step's logits (the
@@ -87,14 +88,14 @@ pub(crate) fn probe(
     let chunk_f = caller.chunk_forward()?;
     let chunk = chunk as usize;
     let n_pre = caller.prefill_len(prompt_ids.len())?;
-    let c = n_pre.min(chunk);
-    let e = caller.stage(&prompt_ids[..c])?;
-    run_probed(caller, &chunk_f, &e, c, "chunk")?;
-    caller.advance(c as u64);
-    let mut first = caller.emitted(&chunk_f)?.first().copied();
-    if c < n_pre {
-        first = caller.prefill(&prompt_ids[c..n_pre], chunk as u64)?;
+    let head = n_pre.saturating_sub(1) / chunk * chunk;
+    if head > 0 {
+        caller.prefill(&prompt_ids[..head], chunk as u64)?;
     }
+    let e = caller.stage(&prompt_ids[head..n_pre])?;
+    run_probed(caller, &chunk_f, &e, n_pre - head, "chunk")?;
+    caller.advance((n_pre - head) as u64);
+    let first = caller.emitted(&chunk_f)?.first().copied();
     let mut tok = match first {
         Some(t) => t,
         None => prompt_ids[n_pre],

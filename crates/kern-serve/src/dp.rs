@@ -654,7 +654,7 @@ impl Dp {
                 rows.insert(t.name.clone(), Values::Ints(v));
             }
         }
-        Ok(Item { program: self.forward.name.clone(), vars, rows, acts: Vec::new() })
+        Ok(Item { program: self.forward.name.clone(), vars, rows, ..Item::default() })
     }
 
     /// One step: every rank packs its own call, all run together, and the

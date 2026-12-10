@@ -2209,6 +2209,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "half",
  "hex",
  "infront-engine",
  "infront-vllm",

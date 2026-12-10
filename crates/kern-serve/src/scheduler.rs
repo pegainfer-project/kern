@@ -106,8 +106,8 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use infront_engine::{
-    FinishReason, PrefixCacheCounters, QueuedRequest, RejectReason, RequestId, RequestLedger, Scheduler,
-    SchedulerMetrics, SpecDecodeCounters, StopCause, StopPolicy, MAX_SPEC_TOKENS,
+    FinishReason, PrefixCacheCounters, QueuedRequest, RejectReason, Request, RequestId, RequestLedger, Scheduler,
+    SchedulerMetrics, SpecDecodeCounters, StopCause, StopPolicy, TokenLogprob, MAX_SPEC_TOKENS,
 };
 use kern_manifest::protocol::{Forward, Rows, Sampling};
 use kern_manifest::Protocol;
@@ -116,6 +116,7 @@ use tracing::{debug, info, warn};
 
 use crate::executor::Executors;
 use crate::logline;
+use crate::logprobs::{Score, MAX_TOP};
 use crate::pd::Run;
 use crate::ranks::{Cell, Landed, Rank, Ranks, Row, Snapshot, Staged};
 
@@ -278,6 +279,8 @@ struct Seq {
     min_tokens: usize,
     /// How its tokens are drawn.
     sampling: Sampling,
+    /// Best tokens each of its tokens is scored with, when it asked.
+    logprobs: Option<usize>,
     /// The request's EOS and explicit stop ids, as the frontend lowered
     /// them (`ignore_eos` arrives as a policy without an EOS).
     stop: StopPolicy,
@@ -312,13 +315,18 @@ impl Seq {
     /// into `emitted`. Finishes the request in the ledger when it is done,
     /// otherwise the last token is the next step's input. Returns how many
     /// tokens were emitted and whether the sequence finished.
-    fn emit(&mut self, toks: &[u32], ledger: &mut RequestLedger) -> (u64, bool) {
+    /// `scores` is parallel to `toks` when the request asked for them.
+    fn emit(&mut self, toks: &[u32], scores: Vec<Option<Score>>, ledger: &mut RequestLedger) -> (u64, bool) {
         let (taken, end) = cut(toks, self.generated, self.max_tokens, self.min_tokens, &self.stop);
         let emitted = taken - matches!(end, Some(End::Stop(_))) as usize;
         self.generated += taken;
         self.emitted += emitted;
         if taken > 0 {
-            ledger.push_tokens(self.id, &toks[..taken], &[]);
+            let scores: Vec<Option<TokenLogprob>> = match self.logprobs {
+                Some(_) => scores.into_iter().take(taken).map(|s| s.map(Into::into)).collect(),
+                None => Vec::new(),
+            };
+            ledger.push_tokens(self.id, &toks[..taken], &scores);
         }
         let done = match end {
             Some(end) => {
@@ -445,6 +453,9 @@ pub struct KernScheduler<E = Executors> {
     /// Checkpoint at every page (a paged-only manifest) rather than only
     /// where a prompt's history and a request end (one with a recurrent state).
     every_page: bool,
+    /// Every program that hands a token back draws one per sequence from
+    /// logits it leaves readable: a request may ask for logprobs.
+    scores: bool,
     warned_sampling: bool,
     stats: Stats,
     /// What the frontend's `/metrics` says of the snapshots: cumulative,
@@ -546,6 +557,9 @@ impl<E: Run> KernScheduler<E> {
         let counters = plan.counters();
         let stats = Stats::new(&counters);
         let every_page = !ranks.has_seq_state();
+        let scores = plan.rows == 1
+            && plan.wide.is_none()
+            && ranks.protocol().forwards.iter().filter(|f| f.emits.is_some()).all(|f| f.logits.is_some());
         let prefix = Prefix::new(ranks.page());
         let s = KernScheduler {
             ranks,
@@ -558,6 +572,7 @@ impl<E: Run> KernScheduler<E> {
             running: Vec::new(),
             prefix,
             every_page,
+            scores,
             warned_sampling: false,
             stats,
             prefix_cache: PrefixCacheCounters::default(),
@@ -650,6 +665,11 @@ impl<E: Run> KernScheduler<E> {
             let limit = self.ranks.max_seq_tokens();
             if prompt == 0 || worst > limit {
                 ledger.reject(id, RejectReason::ContextLength { prompt_tokens: prompt, max_tokens, limit });
+                self.waiting.pop_front();
+                continue;
+            }
+            if let Some(feature) = self.unscored(&q.request) {
+                ledger.reject(id, RejectReason::Unsupported { feature });
                 self.waiting.pop_front();
                 continue;
             }
@@ -847,6 +867,7 @@ impl<E: Run> KernScheduler<E> {
         let max_tokens = q.request.max_tokens;
         let ids: Vec<i64> = q.request.prompt_tokens.iter().map(|&t| t as i64).collect();
         let sampling = crate::ranks::sampling(&q.request.params);
+        let logprobs = q.request.logprobs;
         if !q.request.params.is_greedy() && !self.ranks.protocol().samples() && !self.warned_sampling {
             warn!(
                 request = %id,
@@ -883,14 +904,14 @@ impl<E: Run> KernScheduler<E> {
             .filter(|&m| m > device && m >= start && m <= n_pre);
         let first = match mark {
             Some(m) => {
-                let first = self.prefill(&f, &row, &ids[..m], start, sampling)?;
+                let first = self.prefill(&f, &row, &ids[..m], start, sampling, logprobs)?;
                 self.keep_prompt(&mut row, &ids[..m], id, m > start)?;
                 match m < n_pre {
-                    true => self.prefill(&f, &row, &ids[..n_pre], m, sampling)?,
+                    true => self.prefill(&f, &row, &ids[..n_pre], m, sampling, logprobs)?,
                     false => first,
                 }
             }
-            None => self.prefill(&f, &row, &ids[..n_pre], start, sampling)?,
+            None => self.prefill(&f, &row, &ids[..n_pre], start, sampling, logprobs)?,
         };
         self.stats.prefill_ns += t0.elapsed().as_nanos();
         self.stats.prefill_tokens += (n_pre - start) as u64;
@@ -922,6 +943,7 @@ impl<E: Run> KernScheduler<E> {
             max_tokens,
             min_tokens: q.request.min_tokens,
             sampling,
+            logprobs,
             stop: q.request.stop_policy.clone(),
             row,
             prompt_len: prompt,
@@ -932,8 +954,8 @@ impl<E: Run> KernScheduler<E> {
             wide: true,
         };
         self.checkpoint(&mut seq)?;
-        if let Some(tok) = first {
-            let (emitted, done) = seq.emit(&[tok], ledger);
+        if let (Some(tok), score) = first {
+            let (emitted, done) = seq.emit(&[tok], vec![score], ledger);
             self.stats.tokens += emitted;
             if done {
                 self.finish(seq);
@@ -978,11 +1000,25 @@ impl<E: Run> KernScheduler<E> {
     }
 
     /// Run `f` over a staged step on every rank: what it handed each cell.
-    fn run(&mut self, st: &mut Staged, f: &Forward) -> Result<Vec<Vec<i64>>> {
+    /// Run `f` over a staged step on every rank: what it handed each
+    /// cell, and each cell's score when it asked.
+    fn run(&mut self, st: &mut Staged, f: &Forward) -> Result<(Vec<Vec<i64>>, Vec<Option<Score>>)> {
         let orders = self.ranks.orders(Some(st.items(f)));
         let answers = self.exec.run(orders)?;
         self.heard(&answers)?;
-        st.emitted(self.ranks.protocol(), f, &answers)
+        Ok((st.emitted(self.ranks.protocol(), f, &answers)?, st.scores(&answers)?))
+    }
+
+    /// Why `r` asks for scores this scheduler cannot give, if it does:
+    /// every prompt position's (the forwards score the drawn token only),
+    /// more than [`MAX_TOP`] best tokens, or any from a plan that drafts.
+    fn unscored(&self, r: &Request) -> Option<String> {
+        match (r.prompt_logprobs, r.logprobs) {
+            (Some(_), _) => Some("prompt_logprobs".into()),
+            (_, Some(k)) if k > MAX_TOP => Some(format!("more than {MAX_TOP} top logprobs (asked {k})")),
+            (_, Some(_)) if !self.scores => Some("logprobs with this manifest or speculative plan".into()),
+            _ => None,
+        }
     }
 
     /// What the pooled tier answered goes to the inbox, for `drain`.
@@ -1073,18 +1109,21 @@ impl<E: Run> KernScheduler<E> {
         ids: &[i64],
         start: usize,
         sampling: Sampling,
-    ) -> Result<Option<u32>> {
+        score: Option<usize>,
+    ) -> Result<(Option<u32>, Option<Score>)> {
         let chunk = self.chunk;
-        let mut first = None;
+        let mut first = (None, None);
         let mut pos = start;
         while pos < ids.len() {
             let c = (ids.len() - pos).min(chunk);
-            let cells = [Cell { row, ids: ids[pos..pos + c].to_vec(), pos, sampling }];
+            let last = pos + c == ids.len();
+            let score = score.filter(|_| last && f.emits.is_some());
+            let cells = [Cell { row, ids: ids[pos..pos + c].to_vec(), pos, sampling, score }];
             let mut st = self.ranks.stage(&cells, c, |_| 1)?;
-            let out = self.run(&mut st, f)?;
+            let (out, mut scores) = self.run(&mut st, f)?;
             pos += c;
-            if pos == ids.len() {
-                first = out[0].first().map(|&t| t as u32);
+            if last {
+                first = (out[0].first().map(|&t| t as u32), scores.swap_remove(0));
             }
         }
         Ok(first)
@@ -1106,12 +1145,18 @@ impl<E: Run> KernScheduler<E> {
         let cells: Vec<Cell> = self
             .running
             .iter()
-            .map(|s| Cell { row: &s.row, ids: vec![s.next as i64; rows as usize], pos: s.pos, sampling: s.sampling })
+            .map(|s| Cell {
+                row: &s.row,
+                ids: vec![s.next as i64; rows as usize],
+                pos: s.pos,
+                sampling: s.sampling,
+                score: s.logprobs,
+            })
             .collect();
         let mut st = self.ranks.stage(&cells, rows as usize, |k| bucket(k).min(max_seqs))?;
         drop(cells);
         let f = st.forward(self.ranks.protocol(), rows).expect("planned: every bucket up to max_seqs has a forward");
-        let out = self.run(&mut st, &f)?;
+        let (out, mut scores) = self.run(&mut st, &f)?;
         self.stats.step_ns += t0.elapsed().as_nanos();
         self.stats.steps += 1;
 
@@ -1134,7 +1179,7 @@ impl<E: Run> KernScheduler<E> {
             // every accepted one after it.
             let taken = toks.len().max(1);
             s.advance(std::iter::once(s.next).chain(toks[..taken - 1].iter().copied()));
-            let (n, done) = s.emit(&toks, ledger);
+            let (n, done) = s.emit(&toks, vec![scores[i].take()], ledger);
             self.stats.tokens += n;
             if done {
                 self.finish(s);

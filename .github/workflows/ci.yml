@@ -63,6 +63,9 @@ jobs:
       - name: e2e driver verdicts
         run: python3 -m unittest discover -s tools/e2e -p test_e2e.py
 
+      - name: HTTP accuracy gate judge
+        run: cd tools/gate && python3 test_gate.py
+
       - name: toy reference
         run: python3 -m unittest discover -s tools/toy -p test_model.py
 

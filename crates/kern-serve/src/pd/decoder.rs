@@ -199,7 +199,7 @@ impl<E: Run> Decoder<E> {
         let cells: Vec<Cell> = self
             .running
             .iter()
-            .map(|s| Cell { row: &s.row, ids: vec![s.next as i64], pos: s.pos, sampling: s.sampling })
+            .map(|s| Cell { row: &s.row, ids: vec![s.next as i64], pos: s.pos, sampling: s.sampling, score: None })
             .collect();
         let cap = self.cap;
         let mut st = self.ranks.stage(&cells, 1, |k| bucket(k).min(cap))?;
