@@ -587,6 +587,9 @@ impl Runtime {
         let r = unsafe { sys::cuGraphInstantiateWithFlags(&mut exec, graph, 0) };
         unsafe { sys::cuGraphDestroy(graph) };
         cuda_check(r, "cuGraphInstantiateWithFlags")?;
+        // Left to upload at launch, an IF node's arm that has never run
+        // keeps every launch of the other arm on a slow path.
+        cuda_check(unsafe { sys::cuGraphUpload(exec, self.stream.cu_stream()) }, "cuGraphUpload")?;
         Ok((exec, kernels))
     }
 
