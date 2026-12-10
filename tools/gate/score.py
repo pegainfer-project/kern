@@ -50,6 +50,7 @@ def stop(p: subprocess.Popen) -> None:
 def one(a, manifest: Path, seed: int) -> dict:
     out = a.out / f"s{seed}" / manifest.stem
     out.mkdir(parents=True, exist_ok=True)
+    (out / "summary.json").unlink(missing_ok=True)
     t0 = time.monotonic()
     p = serve(a, manifest, out / "server.log")
     load = time.monotonic() - t0
@@ -64,10 +65,10 @@ def one(a, manifest: Path, seed: int) -> dict:
     finally:
         stop(p)
     s = json.loads((out / "summary.json").read_text()) if (out / "summary.json").exists() else {}
-    if not s and rc is not None:
+    if rc not in (0, 1, None) or (not s and rc is not None):
         raise RuntimeError(f"the check exited {rc} without a verdict: see {out / 'check.out'}")
     f = s.get("first_fail") or ({"t": a.timeout, "phase": "check", "detail": f"the check did not finish in {a.timeout:.0f}s"} if not s else None)
-    return {"candidate": manifest.stem, "seed": seed, "rc": rc, "load_s": round(load, 1),
+    return {"candidate": manifest.stem, "seed": seed, "rc": rc, "record": s.get("record", {}).get("sha256"), "started": a.started, "load_s": round(load, 1),
             "caught_s": round(load + f["t"], 1) if f else None, "phase": f and f["phase"], "detail": f and f["detail"][:160],
             "drift": s.get("drift"), "scored": s.get("scored"), "comparisons": s.get("comparisons"), "exact": s.get("exact"),
             "end_s": round(load + max(s.get("marks", {"x": 0}).values()), 1)}
@@ -94,6 +95,7 @@ def main() -> int:
     ap.add_argument("candidates", type=Path, nargs="+")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
+    a.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(a.out / "score.jsonl", "a") as f:
         for seed in a.seeds:
             for m in a.candidates:

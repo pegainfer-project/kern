@@ -21,6 +21,8 @@ from pathlib import Path
 
 import gate
 
+NO_VERDICT = 2  # exit code of a check that judged nothing; 1 is a FAIL
+
 
 def manifest_integers(manifest: dict) -> set[int]:
     """Every integer the manifest names: its constants and the literal
@@ -70,7 +72,8 @@ def main() -> int:
     if a.calibrate:
         tie, wander = float("inf"), None
     elif tie is None:
-        sys.exit(f"{a.record} is not calibrated: run check.py --calibrate against the trusted endpoint first")
+        print(f"{a.record} is not calibrated: run check.py --calibrate against the trusted endpoint first", file=sys.stderr)
+        return NO_VERDICT
     seed = a.seed if a.seed is not None else random.randrange(1 << 30)
     budget = a.budget
     chunk = a.chunk or rec.header["chunk"]
