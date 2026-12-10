@@ -1085,7 +1085,8 @@ impl PpHead {
                 rows.insert(t.name.clone(), Values::Ints(v));
             }
         }
-        let job = Job::Item(Item { program: f.name.clone(), vars, rows, acts: self.cache.take_acts() });
+        let job =
+            Job::Item(Item { program: f.name.clone(), vars, rows, acts: self.cache.take_acts(), ..Item::default() });
         for w in &mut self.stages {
             send(w, &job)?;
         }

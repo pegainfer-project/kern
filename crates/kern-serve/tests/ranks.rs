@@ -9,6 +9,7 @@ use kern_manifest::protocol::{Sampling, Values};
 use kern_manifest::types::Manifest;
 use kern_manifest::{verify, Protocol};
 use kern_pool::{Denied, Pool};
+use kern_serve::logprobs::{Ask, Score};
 use kern_serve::ranks::{sampling, Act, Answer, Cell, Groups, Order, Ranks, Row};
 
 mod common;
@@ -74,8 +75,8 @@ fn a_step_gives_every_rank_the_same_program_and_vars_over_its_own_rows() {
     let b = r.lease(20, |q| Some(if q.index() == 0 { 9 } else { q.index() })).unwrap();
     assert_eq!((a.owner().index(), b.owner().index()), (0, 1));
     let cells = [
-        Cell { row: &a, ids: vec![7], pos: 3, sampling: Sampling::GREEDY },
-        Cell { row: &b, ids: vec![8], pos: 5, sampling: Sampling::GREEDY },
+        Cell { row: &a, ids: vec![7], pos: 3, sampling: Sampling::GREEDY, score: None },
+        Cell { row: &b, ids: vec![8], pos: 5, sampling: Sampling::GREEDY, score: None },
     ];
     let mut st = r.stage(&cells, 1, |k| k).unwrap();
     let f = st.forward(r.protocol(), 1).unwrap();
@@ -95,6 +96,28 @@ fn a_step_gives_every_rank_the_same_program_and_vars_over_its_own_rows() {
     assert_eq!(st.emitted(r.protocol(), &f, &answers).unwrap(), [vec![100], vec![101]]);
     let o = r.orders(Some(items));
     assert_eq!(o.iter().map(|o| o.item.is_some()).collect::<Vec<_>>(), [true; 4]);
+}
+
+#[test]
+fn a_cell_asking_for_scores_is_scored_by_its_owner_alone() {
+    let mut r = ranks([4; 4]);
+    let a = r.lease(20, |q| Some(q.index())).unwrap();
+    let b = r.lease(20, |q| Some(if q.index() == 0 { 9 } else { q.index() })).unwrap();
+    let cells = [
+        Cell { row: &a, ids: vec![7], pos: 3, sampling: Sampling::GREEDY, score: None },
+        Cell { row: &b, ids: vec![8], pos: 5, sampling: Sampling::GREEDY, score: Some(5) },
+    ];
+    let mut st = r.stage(&cells, 1, |k| k).unwrap();
+    let f = st.forward(r.protocol(), 1).unwrap();
+    let asks: Vec<Vec<Ask>> = st.items(&f).into_iter().map(|i| i.scores).collect();
+    assert_eq!(asks, [vec![], vec![Ask { row: 0, k: 5 }], vec![], vec![]]);
+    let s = Score { logprob: -0.5, rank: 1, top: vec![(101, -0.5)] };
+    let mut answers: Vec<Answer> =
+        (0..4).map(|q| Answer { tokens: vec![100 + q, 0, 0, 0], ..Answer::default() }).collect();
+    answers[1].scores = vec![s.clone()];
+    assert_eq!(st.scores(&answers).unwrap(), [None, Some(s)]);
+    answers[1].scores.clear();
+    assert!(st.scores(&answers).is_err());
 }
 
 #[test]
@@ -150,7 +173,13 @@ fn a_replicated_step_deals_every_position_to_exactly_one_member() {
             .iter()
             .zip(&lens)
             .enumerate()
-            .map(|(i, (row, &l))| Cell { row, ids: vec![100 + i as i64], pos: l - 1, sampling: Sampling::GREEDY })
+            .map(|(i, (row, &l))| Cell {
+                row,
+                ids: vec![100 + i as i64],
+                pos: l - 1,
+                sampling: Sampling::GREEDY,
+                score: None,
+            })
             .collect();
         let mut st = r.stage(&cells, 1, |k| k.next_power_of_two()).unwrap();
         let f = st.forward(r.protocol(), 1).unwrap();
@@ -246,7 +275,7 @@ fn a_rank_sent_only_the_tables_that_changed_holds_every_steps_tables() {
             }
             let cells: Vec<Cell> = rows
                 .iter()
-                .map(|(row, pos)| Cell { row, ids: vec![1], pos: *pos, sampling: Sampling::GREEDY })
+                .map(|(row, pos)| Cell { row, ids: vec![1], pos: *pos, sampling: Sampling::GREEDY, score: None })
                 .collect();
             let mut st = r.stage(&cells, 1, |k| k.next_power_of_two()).unwrap();
             let f = st.forward(r.protocol(), 1).unwrap();
@@ -293,8 +322,8 @@ fn a_cell_is_staged_with_its_own_draw_and_a_padding_row_with_the_most_likely_tok
     let b = r.lease(20, |q| Some(if q.index() == 0 { 9 } else { q.index() })).unwrap();
     let hot = Sampling { temperature: 0.8, top_k: 50, top_p: 0.95, min_p: 0.05, seed: 7 };
     let cells = [
-        Cell { row: &a, ids: vec![7], pos: 3, sampling: hot },
-        Cell { row: &b, ids: vec![8], pos: 5, sampling: Sampling::GREEDY },
+        Cell { row: &a, ids: vec![7], pos: 3, sampling: hot, score: None },
+        Cell { row: &b, ids: vec![8], pos: 5, sampling: Sampling::GREEDY, score: None },
     ];
     // A bucket of two: each owner's row and a padding row on every rank.
     let mut st = r.stage(&cells, 1, |_| 2).unwrap();

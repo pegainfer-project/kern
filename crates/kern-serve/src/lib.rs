@@ -9,8 +9,9 @@
 //! A cut manifest is served by `pp` instead, one process per stage, its
 //! head behind a [`front::Front`], and may hand each prompt to a decode
 //! tier ([`pd`]). What the frontend would admit but no manifest can serve
-//! (logprobs; a draw from a manifest without sampling fills) is declared to
-//! infront, which refuses it at the HTTP layer. With `--trace` each
+//! (logprobs from a pipeline or a prefill tier; a draw from a manifest
+//! without sampling fills) is declared to infront, which refuses it at the
+//! HTTP layer; the group scheduler scores tokens itself (`logprobs`). With `--trace` each
 //! rank also counts what its device did (`kernels`) and, with
 //! `--trace-dir`, keeps every kernel on disk (kern-trace). The crate's
 //! public surface is [`serve`], its option structs, and the accounting,
@@ -23,6 +24,7 @@ mod executor;
 pub mod front;
 mod kernels;
 pub mod logline;
+pub mod logprobs;
 pub mod pd;
 mod pool;
 mod pp;
@@ -367,7 +369,7 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
             pool: o.pool.config(o.gpu)?,
         };
         let load = move || pp::head::spawn(manifest, weights, head);
-        return launch(load, served_name, model_path, o.port, samples, parser);
+        return launch(load, served_name, model_path, o.port, samples, false, parser);
     }
 
     // Every sequence of a group batch holds a state slot on each of its
@@ -405,13 +407,14 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
             let facts = sched.facts();
             Ok((sched, facts))
         };
-        return launch(load, served_name, model_path, o.port, samples, parser);
+        return launch(load, served_name, model_path, o.port, samples, false, parser);
     }
     let widen = o.widen.zip(o.rows).map(|(wide, rows)| {
         let up = o.widen_up.unwrap_or(rows.saturating_sub(1));
         scheduler::Widen { rows: wide, up, stay: o.widen_stay.unwrap_or(up) }
     });
     let policy = Policy { chunk: o.chunk.map(|c| c as usize), max_seqs: o.max_seqs, rows: o.rows, widen };
+    let logprobs = scheduler::scores(&Protocol::check(&manifest)?, o.rows, widen.is_some());
     let load = move || -> Result<(KernScheduler, scheduler::Facts)> {
         let t0 = Instant::now();
         let joined = executor::head(&manifest, &weights, &load, listen.as_deref())?;
@@ -422,7 +425,7 @@ fn run(o: ServeOpts, art: Artifacts) -> Result<()> {
         let facts = sched.facts();
         Ok((sched, facts))
     };
-    launch(load, served_name, model_path, o.port, samples, parser)
+    launch(load, served_name, model_path, o.port, samples, logprobs, parser)
 }
 
 /// State slots a rank holds for `seats` running sequences: the pad's and
@@ -500,13 +503,16 @@ fn tool_parser(flag: ParserSelection, declared: Option<&str>) -> ParserSelection
 /// (and its GPUs) for its whole life, and serve HTTP once it is ready.
 /// Serve `load`'s scheduler on `port`; `samples` is whether its manifest
 /// draws, so the endpoint can refuse a request for a draw it cannot make;
-/// `parser` is what the frontend reads tool calls with.
+/// `logprobs` whether the scheduler scores what it draws (one that cannot
+/// for a given request refuses it itself); `parser` is what the frontend
+/// reads tool calls with.
 fn launch<S, L>(
     load: L,
     served_name: String,
     model_path: PathBuf,
     port: u16,
     samples: bool,
+    logprobs: bool,
     parser: ParserSelection,
 ) -> Result<()>
 where
@@ -550,14 +556,13 @@ where
         })
     };
 
-    // A manifest hands back token ids, never logits; one without sampling
-    // fills draws nothing. The state cannot roll back, so every chat
-    // request carries where its history ends.
+    // One without sampling fills draws nothing. The state cannot roll
+    // back, so every chat request carries where its history ends.
     let options = ServeOptions {
         served_model_names: vec![served_name],
         tool_call_parser: parser,
         port,
-        capabilities: Capabilities { logprobs: false, sampling: samples },
+        capabilities: Capabilities { logprobs, sampling: samples },
         history: History::Boundary,
         ..ServeOptions::new(model_path.to_string_lossy())
     };

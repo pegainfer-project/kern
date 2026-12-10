@@ -39,6 +39,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
+use kern_manifest::protocol::Logits;
 use kern_manifest::types::Fill;
 use kern_manifest::{Protocol, Verified};
 use kern_pool::{Keys, Pool};
@@ -48,8 +49,9 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
 use crate::logline;
+use crate::logprobs::{self, Score};
 use crate::pool;
-use crate::pp::{connect, recv, send};
+use crate::pp::{connect, recv, send, Item};
 use crate::ranks::{Act, Answer, Groups, Order, Ranks};
 
 /// How long a rank keeps trying to reach a head that is not up yet.
@@ -350,9 +352,9 @@ impl Executor {
         Ok(logline::now_us())
     }
 
-    /// Once the item is done: its error word and its outputs.
+    /// Once the item is done: its error word, its outputs and the scores it asked for.
     fn answer(&mut self, o: &Order) -> Result<Answer> {
-        let (tokens, counts) = match &o.item {
+        let (tokens, counts, scores) = match &o.item {
             Some(item) => {
                 self.rt.synchronize()?;
                 if let Some(e) = self.p.any(Fill::Error) {
@@ -366,12 +368,28 @@ impl Executor {
                     let Some(fill) = i.map(|i| &self.p.fills[i]) else { return Ok(Vec::new()) };
                     Ok(fill.decode(&self.rt.read_output(&fill.name)?))
                 };
-                (read(f.and_then(|f| f.emits))?, read(f.and_then(|f| f.count))?)
+                let tokens = read(f.and_then(|f| f.emits))?;
+                let scores = self.scores(item, f.and_then(|f| f.logits.as_ref()), &tokens)?;
+                (tokens, read(f.and_then(|f| f.count))?, scores)
             }
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         };
         let landed = self.pool.as_ref().map_or_else(Vec::new, pool::Client::landed);
-        Ok(Answer { tokens, counts, landed })
+        Ok(Answer { tokens, counts, scores, landed })
+    }
+
+    /// Each asked row's token scored under the row of logits it was drawn from.
+    fn scores(&self, item: &Item, logits: Option<&Logits>, tokens: &[i64]) -> Result<Vec<Score>> {
+        if item.scores.is_empty() {
+            return Ok(Vec::new());
+        }
+        let l =
+            logits.with_context(|| format!("`{}` asked to score, but its logits are not readable", item.program))?;
+        let n = l.row_bytes();
+        let (lo, hi) = item.scores.iter().fold((usize::MAX, 0), |(lo, hi), a| (lo.min(a.row), hi.max(a.row + 1)));
+        ensure!(hi <= tokens.len(), "row {} asked to score, {} tokens handed back", hi - 1, tokens.len());
+        let bytes = self.rt.read_buffer_at(&l.buf, lo * n, (hi - lo) * n)?;
+        Ok(logprobs::scores(l, &bytes, lo, tokens, &item.scores))
     }
 }
 

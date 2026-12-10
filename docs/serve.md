@@ -36,8 +36,8 @@ tool call 的解析器按 manifest 的 `chat.tool_parser` 选（manifest.md「�
 一个 rev），kern 只贡献引擎：`crates/kern-serve`。
 
 当前钉在 infront `dc9626c0` / vLLM `6e6d799e`（2026-12-07），之前是 pegainfer-frontend。infront 在
-`ServeOptions` 里声明引擎能做什么：kern-serve 声明不给 logprobs、没有 sampling fills 的 manifest
-不采样，HTTP 层就把这类请求 400 掉（原来 kern 自己的 `refuse.rs` 删了）；`history: History::Boundary`，
+`ServeOptions` 里声明引擎能做什么：流水线（pp）和 prefill 层（dp）不给 logprobs、没有 sampling fills 的 manifest
+不采样，HTTP 层就把这类请求 400 掉（组 scheduler 的 logprobs 见下文 "logprobs"）（原来 kern 自己的 `refuse.rs` 删了）；`history: History::Boundary`，
 chat 层渲染一次量出 `Request::history_tokens`（见下文"带循环状态"一条）。之前是 `History::Marks`，
 另外对最近 8 轮各渲染一次给 `history_marks` 供池化层探；2026-10-28 起池化层在 prompt 的每个页边界探
 mark，不再需要前端说更早的轮次在哪，这 8 次渲染省掉（下文「池化 KV 层」）；停止原因并进
@@ -1243,9 +1243,20 @@ coverage correlates 0.98 with `sm_active_permille`; a window no kernel covers re
 Joined to steps: decode 81–84% SM active, 2.5% tensor, 5.1–5.4 TB/s DRAM read; prefill 88% SM
 active, 56% tensor, 1.7 TB/s read.
 
+## logprobs (2026-12-10, one GB300, Qwen3.8-27B)
+
+`logprobs` / `top_logprobs` (up to 20) and `return_tokens_as_token_ids` work under the group scheduler (`KernScheduler`) at any concurrency. The scores come from the logits buffer the draw reads; the device program is unchanged.
+
+- The protocol finds that buffer by dataflow (`Forward.logits`): the `[seqs, vocab]` float input of the call that writes `tokens`, which no later call writes at any offset. Whether a plan scores is settled before the server starts (`scheduler::scores`): one row per sequence, not widened, every emitting forward with readable logits. Otherwise the endpoint does not declare the capability and HTTP refuses logprobs with a 400, as for pp and dp.
+- `Staged` records the rows of the cells that asked; only the rank holding the output (`q % stride == 0`) asks in `Item.scores`. After the program, the executor copies those rows back in one `read_buffer_at`, and the host computes log-softmax (f32 exp, f64 sum), rank and top k on threads (`logprobs.rs`).
+- Prefill computes lm_head for the last row only, so the first generated token is scored but `prompt_logprobs` is refused. A prompt split at a kept-prefix mark is scored on its last part.
+- 64 concurrent requests all asking for top-20 take 27% longer; requests that do not ask are unaffected. The chosen token was always the top-1.
+
+It exists for `tools/gate`, an accuracy gate over HTTP only: record a trusted endpoint's tokens and top 20 once, then judge any endpoint from its URL and the recording (`tools/gate/README.md`).
+
 ## 没做（按需要加）
 
 span 长的预算 policy（K5 D2：按稠密 / attention 预算定 c，现在是 `--chunk` 上限）、抢占 / 动态页分配、
-投机 round 下的采样（rejection sampling；投机 manifest 不带 sampling fills，要 draw 的请求 400）、logprobs / echo（要 logprobs 的请求在
-HTTP 层就按 400 拒掉并点名参数，infront 的 `Capabilities`（原 `refuse.rs`，2026-10-26）；经 scheduler 的 reject 到 vLLM wire 只会变成 500）、
+投机 round 下的采样（rejection sampling；投机 manifest 不带 sampling fills，要 draw 的请求 400）、`prompt_logprobs` / echo
+与 pp、dp、投机 / widen 方案下的 logprobs（HTTP 层按 400 拒掉并点名参数，infront 的 `Capabilities`）、
 bs 2–16 的 split-KV decode、步间 host 空转（token 反馈进图）。

@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use kern_manifest::protocol::{
-    Axis, Bound, Heads, LineTable, PageTable, Positions, ProtocolErrors, Rows, Sampling, Shards, Values,
+    Axis, Bound, Heads, LineTable, Logits, PageTable, Positions, ProtocolErrors, Rows, Sampling, Shards, Values,
 };
-use kern_manifest::types::{Batch, Buffer, Call, Dim, Fill, Op};
+use kern_manifest::types::{Batch, Buffer, Call, DType, Dim, Fill, Op};
 use kern_manifest::{verify, Manifest, Protocol};
 /// A single-rank contract: a prefill chunk that only fills state, a
 /// decode of up to four sequences, a page table and a line table. The
@@ -362,4 +362,38 @@ fn what_a_forward_hands_back_is_dataflow() {
         .calls
         .push(serde_json::from_str(r#"{"op": "count", "args": [{"buf": "nacc_too"}]}"#).unwrap());
     rejects(&m, "fill `count` is on more than one buffer");
+}
+
+#[test]
+fn a_forward_is_scored_from_the_logits_its_draw_reads() {
+    let mut m = plain();
+    let buf = |s: &str| serde_json::from_str::<Buffer>(s).unwrap();
+    m.buffers.insert("embed".into(), buf(r#"{"kind": "input", "dtype": "bf16", "shape": [32, 8]}"#));
+    m.buffers.insert("logits".into(), buf(r#"{"kind": "workspace", "dtype": "bf16", "shape": ["seqs", 32]}"#));
+    m.buffers.get_mut("next_token").unwrap().domain = Some(serde_json::from_str(r#"{"index_into": "embed"}"#).unwrap());
+    m.ops.insert("lm".into(), op(&["in buffer<bf16>", "out buffer<bf16>"]));
+    m.ops.insert("draw".into(), op(&["in buffer<bf16>", "out buffer<i64>"]));
+    let call = |s: &str| serde_json::from_str::<Call>(s).unwrap();
+    fn decode(m: &mut Manifest) -> &mut kern_manifest::types::Program {
+        m.programs.get_mut("decode").unwrap()
+    }
+    decode(&mut m).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}"#));
+    decode(&mut m).calls.push(call(r#"{"op": "draw", "args": [{"buf": "logits"}, {"buf": "next_token"}]}"#));
+    let logits = |m: &Manifest| protocol(m).unwrap().forwards.into_iter().find(|f| f.name == "decode").unwrap().logits;
+    assert_eq!(logits(&m), Some(Logits { buf: "logits".into(), dtype: DType::Bf16, vocab: 32 }));
+    // Written again after the draw, they are not what it drew from.
+    decode(&mut m).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}"#));
+    assert_eq!(logits(&m), None);
+    // Even in part, past an offset.
+    decode(&mut m).calls.pop();
+    decode(&mut m).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits", "offset": 64}]}"#));
+    assert_eq!(logits(&m), None);
+    // Nor are scores over anything but the table the tokens index.
+    let mut m2 = plain();
+    m2.buffers = m.buffers.clone();
+    m2.ops = m.ops.clone();
+    m2.buffers.insert("logits".into(), buf(r#"{"kind": "workspace", "dtype": "bf16", "shape": ["seqs", 16]}"#));
+    decode(&mut m2).calls.push(call(r#"{"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}"#));
+    decode(&mut m2).calls.push(call(r#"{"op": "draw", "args": [{"buf": "logits"}, {"buf": "next_token"}]}"#));
+    assert_eq!(logits(&m2), None);
 }

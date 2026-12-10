@@ -111,8 +111,9 @@ pub struct RunOpts {
     #[command(flatten)]
     sequence: SequenceOpts,
 
-    /// Debug: dump activations of the first prefill chunk and `--probe-steps`
-    /// decode steps into this directory, then exit: after every call whose
+    /// Debug: dump activations of the last prefill chunk (the earlier ones run
+    /// undumped) and `--probe-steps` decode steps into this directory, then
+    /// exit: the chunk's logits are the first generated token's. After every call whose
     /// label matches `--probe-labels`, the buffer it writes (live rows),
     /// plus the logits the step's tokens are taken from and the tokens.
     /// Programs run call-range by call-range so nothing executes twice.

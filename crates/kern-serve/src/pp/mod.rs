@@ -138,6 +138,9 @@ pub struct Item {
     /// else of the item: a fresh sequence's slot zeroed, the copies of a
     /// prompt continuing from a kept prefix or of a prefix kept.
     pub acts: Vec<Act>,
+    /// Rows whose token is scored, in the answer's `scores`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<crate::logprobs::Ask>,
 }
 
 /// Every arriving buffer's landings, in slot order.

@@ -227,6 +227,58 @@ pub struct Forward {
     /// The `count` output it writes, likewise; without one the caller takes
     /// one token per sequence.
     pub count: Option<usize>,
+    /// What its one token per sequence is drawn from, when that can be read back.
+    pub logits: Option<Logits>,
+}
+
+/// The scores a forward draws its tokens from: a `[sequences, vocab]`
+/// buffer the call writing the `tokens` output reads, row `r` sequence
+/// `r`'s, still whole once the program is done (nothing after the draw
+/// writes it). `vocab` is the rows of the table the tokens index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logits {
+    pub buf: String,
+    pub dtype: DType,
+    pub vocab: u64,
+}
+
+impl Logits {
+    pub fn row_bytes(&self) -> usize {
+        (self.vocab * self.dtype.bytes()) as usize
+    }
+}
+
+/// `p`'s logits when it draws one token per sequence from them: see [`Logits`].
+fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logits> {
+    let buf = |n: &str| m.buffers.get(n);
+    let vocab = match buf(buf(tokens)?.domain.as_ref()?.index_into.as_deref()?)?.shape.first()? {
+        Dim::Const(v) => *v,
+        Dim::Var(_) => return None,
+    };
+    fn dirs<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(&'a str, u64, Option<Dir>)> {
+        let op = m.ops.get(&c.op);
+        c.args
+            .iter()
+            .enumerate()
+            .filter_map(|(j, a)| match a {
+                Arg::Buf { buf, offset } => {
+                    Some((buf.as_str(), *offset, op.and_then(|op| op.params.get(j)).and_then(|p| p.dir())))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let writes =
+        |c: &Call, b: &str| dirs(m, c).iter().any(|(n, _, d)| *n == b && matches!(d, Some(Dir::Out | Dir::InOut)));
+    let at = p.calls.iter().rposition(|c| writes(c, tokens))?;
+    let (name, dtype) = dirs(m, &p.calls[at]).into_iter().find_map(|(n, offset, d)| {
+        let b = buf(n)?;
+        let scores = matches!(b.dtype, DType::Bf16 | DType::F16 | DType::F32);
+        let whole = offset == 0 && d == Some(Dir::In) && b.shape.len() == 2 && b.shape[1] == Dim::Const(vocab);
+        (scores && whole).then_some((n, b.dtype))
+    })?;
+    let untouched = p.calls[at + 1..].iter().all(|c| !writes(c, name));
+    (width == 1 && untouched).then(|| Logits { buf: name.to_string(), dtype, vocab })
 }
 
 impl Forward {
@@ -641,7 +693,8 @@ impl Protocol {
                     same.name
                 ));
             }
-            forwards.push(Forward { name: pname.clone(), groups: batch.groups, rows: rows_of, emits, count });
+            let logits = emits.and_then(|i| logits_of(m, p, &fills[i].name, fills[i].width));
+            forwards.push(Forward { name: pname.clone(), groups: batch.groups, rows: rows_of, emits, count, logits });
         }
         if forwards.is_empty() {
             errs.push("no program declares a `batch`: nothing for a serving loop to drive".into());

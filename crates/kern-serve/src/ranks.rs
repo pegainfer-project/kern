@@ -93,6 +93,7 @@ use kern_manifest::Protocol;
 use kern_pool::{Checkpoint, Copies, Denied, Interleave, Kept, Landing, Lease, Object, Pool};
 use serde::{Deserialize, Serialize};
 
+use crate::logprobs::{Ask, Score};
 use crate::pp::Item;
 
 /// A rank: an index into the ranks. Only [`Ranks`] makes one.
@@ -183,12 +184,15 @@ pub struct Landed {
 }
 
 /// A rank's reply to an [`Order`], once its device is done with the item:
-/// the item's `tokens` and `count` outputs (empty without), and every
-/// pooled act answered since the last reply.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// the item's `tokens` and `count` outputs (empty without), the score of
+/// every row the item asked for, in its order, and every pooled act
+/// answered since the last reply.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub tokens: Vec<i64>,
     pub counts: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<Score>,
     pub landed: Vec<Landed>,
 }
 
@@ -274,13 +278,15 @@ impl<K: Kept> Kept for Group<K> {
     }
 }
 
-/// One row's part of a step: the `per` tokens it feeds at `pos..`, and how
-/// its token is drawn.
+/// One row's part of a step: the `per` tokens it feeds at `pos..`, how
+/// its token is drawn, and how many best tokens to score it with, when
+/// it is scored.
 pub struct Cell<'a> {
     pub row: &'a Row,
     pub ids: Vec<i64>,
     pub pos: usize,
     pub sampling: Sampling,
+    pub score: Option<usize>,
 }
 
 /// How a request's tokens are drawn, as the manifest's fills take it: the
@@ -652,7 +658,10 @@ impl Ranks {
         let context: usize = cells.iter().map(|c| c.pos + c.ids.len()).sum();
         let vars = self.protocol.vars(b as u64, (b * per) as u64, (layout.batch * per) as u64, context as u64);
         let rows = (0..self.groups.n).map(|q| self.stage_rank(q, cells, &layout)).collect::<Result<_>>()?;
-        Ok(Staged { layout, stride, vars, rows })
+        let asks = (0..layout.own.len())
+            .map(|g| layout.cell_rows(g).filter_map(|(row, i)| cells[i].score.map(|k| (Ask { row, k }, i))).collect())
+            .collect();
+        Ok(Staged { layout, stride, vars, rows, asks })
     }
 
     /// Rank `q`'s inputs for a step, by name: every fill, the page tables
@@ -784,6 +793,8 @@ pub struct Staged {
     stride: usize,
     vars: BTreeMap<String, u64>,
     rows: Vec<BTreeMap<String, Values>>,
+    /// By layout rank, the rows its owner scores and their cells.
+    asks: Vec<Vec<(Ask, usize)>>,
 }
 
 impl Staged {
@@ -795,15 +806,36 @@ impl Staged {
 
     /// Every rank's item running `f` over the staged inputs, in rank order.
     pub fn items(&mut self, f: &Forward) -> Vec<Item> {
+        let (stride, asks) = (self.stride, &self.asks);
         self.rows
             .iter_mut()
-            .map(|rows| Item {
+            .enumerate()
+            .map(|(q, rows)| Item {
                 program: f.name.clone(),
                 vars: self.vars.clone(),
                 rows: std::mem::take(rows),
+                scores: match q % stride {
+                    0 => asks[q / stride].iter().map(|(a, _)| *a).collect(),
+                    _ => Vec::new(),
+                },
                 ..Item::default()
             })
             .collect()
+    }
+
+    /// Each cell's score, in cell order: from its owner's answer, for a
+    /// cell that asked.
+    pub fn scores(&self, answers: &[Answer]) -> Result<Vec<Option<Score>>> {
+        let mut out = vec![None; self.layout.own.iter().map(Vec::len).sum()];
+        for (g, asks) in self.asks.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
+            let q = g * self.stride;
+            let a = answers.get(q).ok_or_else(|| anyhow::anyhow!("no answer from rank {q}"))?;
+            ensure!(a.scores.len() == asks.len(), "rank {q}: {} scores for {} rows asked", a.scores.len(), asks.len());
+            for ((_, i), s) in asks.iter().zip(&a.scores) {
+                out[*i] = Some(s.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// What `f` handed each cell, in cell order, read from its owner's

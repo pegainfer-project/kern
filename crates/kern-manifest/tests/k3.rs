@@ -21,7 +21,7 @@ fn fills(p: &Protocol) -> Vec<(&str, Fill, Axis)> {
 }
 
 fn chunk(emits: Option<usize>) -> Vec<Forward> {
-    vec![Forward { name: "prefill".into(), groups: 1, rows: Rows::Var, emits, count: None }]
+    vec![Forward { name: "prefill".into(), groups: 1, rows: Rows::Var, emits, count: None, logits: None }]
 }
 
 #[test]
