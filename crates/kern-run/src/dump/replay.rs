@@ -6,20 +6,23 @@
 //! after images.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
 use kern_manifest::candidate::{self, Candidate};
 use kern_manifest::types::{Arg, BufferKind, DType, Dir};
 use kern_manifest::{Manifest, Verified};
-use kern_runtime::Capacity;
-use kern_test::compare::Cmp;
+use kern_runtime::{Capacity, Runtime};
+use kern_test::compare::{changed_blocks, compare, Cmp, BLOCK};
 use serde::{Deserialize, Serialize};
 
 use super::artifact::{Artifact, Blob};
 use super::plan::{Phase, Storage, StorageKind};
 use crate::Vars;
+
+const CHUNK: usize = 4 << 20;
 
 /// Subset of calls within a dump to replay; empty selects every recorded call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -296,6 +299,145 @@ impl ReplayPlan {
             capacity,
             calls,
         })
+    }
+
+    /// Load a fresh standalone runtime without external checkpoint weights,
+    /// restore each selected call's `before` images, execute that call alone,
+    /// and compare every bound storage against its recorded `after` image.
+    pub fn run(&self, kernels: &[PathBuf], gpu: usize, tolerance: Tolerance) -> Result<ReplayReport> {
+        let tolerance = tolerance.check()?;
+        let mut rt = Runtime::load(&self.manifest, kernels, gpu, self.capacity, None)?;
+        let actual_sizes: BTreeMap<String, u64> = rt
+            .buffer_sizes()
+            .into_iter()
+            .map(|(name, _, bytes)| (format!("buffer:{name}"), bytes))
+            .chain(rt.state_sizes().into_iter().map(|(name, _, bytes)| (format!("state:{name}"), bytes)))
+            .collect();
+        for call in &self.calls {
+            for s in &call.storages {
+                let got = actual_sizes
+                    .get(&s.id)
+                    .copied()
+                    .with_context(|| format!("runtime has no allocation for `{}`", s.id))?;
+                ensure!(
+                    got == s.bytes,
+                    "call {}: `{}` allocation is {got} bytes in runtime, dump recorded {} bytes",
+                    call.index,
+                    s.id,
+                    s.bytes
+                );
+            }
+        }
+
+        let mut call_reports = Vec::with_capacity(self.calls.len());
+        let mut all_passed = true;
+        for call in &self.calls {
+            for s in &call.storages {
+                restore_storage(&mut rt, &self.dir, s)?;
+            }
+            rt.run_range(&self.program, &self.vars, call.index, call.index + 1)?;
+            let mut storage_reports = Vec::with_capacity(call.storages.len());
+            let mut call_passed = true;
+            for s in &call.storages {
+                let diff = compare_storage(&rt, &self.dir, s)?;
+                let passed = evaluate_storage(s.dtype, s.read_only, &diff, tolerance);
+                call_passed &= passed;
+                storage_reports.push(StorageReport {
+                    id: s.id.clone(),
+                    kind: s.kind,
+                    name: s.name.clone(),
+                    dtype: s.dtype,
+                    bytes: s.bytes,
+                    read_only: s.read_only,
+                    passed,
+                    diff,
+                });
+            }
+            all_passed &= call_passed;
+            call_reports.push(CallReport {
+                index: call.index,
+                label: call.label.clone(),
+                passed: call_passed,
+                storages: storage_reports,
+            });
+        }
+        Ok(ReplayReport {
+            program: self.program.clone(),
+            invocation: self.invocation,
+            cursor: self.cursor,
+            vars: self.vars.clone(),
+            passed: all_passed,
+            calls: call_reports,
+        })
+    }
+}
+
+fn restore_storage(rt: &mut Runtime, dir: &Path, storage: &ReplayStorage) -> Result<()> {
+    let path = dir.join(&storage.before.path);
+    let mut file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    let mut buf = vec![0u8; (storage.bytes as usize).min(CHUNK)];
+    let mut offset = 0u64;
+    while offset < storage.bytes {
+        let len = (storage.bytes - offset).min(CHUNK as u64) as usize;
+        file.read_exact(&mut buf[..len])
+            .with_context(|| format!("reading `{}` before blob at byte {offset}", storage.id))?;
+        let at = usize::try_from(offset).context("replay restore offset overflow")?;
+        match storage.kind {
+            StorageKind::Buffer => rt.write_buffer_at(&storage.name, at, &buf[..len])?,
+            StorageKind::State => rt.write_state_at(&storage.name, at, &buf[..len])?,
+        }
+        offset += len as u64;
+    }
+    Ok(())
+}
+
+fn compare_storage(rt: &Runtime, dir: &Path, storage: &ReplayStorage) -> Result<StorageDiff> {
+    let path = dir.join(&storage.after.path);
+    let mut file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    match storage.kind {
+        StorageKind::Buffer => {
+            let dtype = storage.dtype.with_context(|| format!("buffer `{}` missing dtype", storage.name))?;
+            let elem = dtype.bytes() as usize;
+            let step = (CHUNK / elem).max(1) * elem;
+            let mut expected = vec![0u8; (storage.bytes as usize).min(step)];
+            let mut cmp = Cmp::default();
+            let mut offset = 0u64;
+            while offset < storage.bytes {
+                let len = (storage.bytes - offset).min(step as u64) as usize;
+                file.read_exact(&mut expected[..len])
+                    .with_context(|| format!("reading `{}` after blob at byte {offset}", storage.id))?;
+                let at = usize::try_from(offset).context("replay compare offset overflow")?;
+                let actual = rt.read_buffer_at(&storage.name, at, len)?;
+                cmp = cmp.merge(compare(dtype, &expected[..len], &actual));
+                offset += len as u64;
+            }
+            Ok(StorageDiff::Buffer { cmp })
+        }
+        StorageKind::State => {
+            let step = (CHUNK / BLOCK).max(1) * BLOCK;
+            let mut expected = vec![0u8; (storage.bytes as usize).min(step)];
+            let mut diff_bytes = 0u64;
+            let mut blocks: Vec<[u64; 2]> = Vec::new();
+            let mut offset = 0u64;
+            while offset < storage.bytes {
+                let len = (storage.bytes - offset).min(step as u64) as usize;
+                file.read_exact(&mut expected[..len])
+                    .with_context(|| format!("reading `{}` after blob at byte {offset}", storage.id))?;
+                let at = usize::try_from(offset).context("replay compare offset overflow")?;
+                let actual = rt.read_state_at(&storage.name, at, len)?;
+                diff_bytes += expected[..len].iter().zip(&actual).filter(|(a, b)| a != b).count() as u64;
+                for r in changed_blocks(&expected[..len], &actual) {
+                    let lo = offset + r.start as u64;
+                    let hi = offset + r.end as u64;
+                    match blocks.last_mut() {
+                        Some(last) if last[1] == lo => last[1] = hi,
+                        _ => blocks.push([lo, hi]),
+                    }
+                }
+                offset += len as u64;
+            }
+            Ok(StorageDiff::State { diff_bytes, changed_blocks: blocks })
+        }
     }
 }
 
