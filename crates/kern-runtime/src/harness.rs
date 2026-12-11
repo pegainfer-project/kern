@@ -44,14 +44,17 @@ impl Runtime {
     /// Read `len` bytes at `offset` in any buffer's allocation (synchronous).
     pub fn read_buffer_at(&self, name: &str, offset: usize, len: usize) -> Result<Vec<u8>> {
         self.ctx.bind_to_thread()?;
+        let range = self.buffer_range(name, offset, len)?;
+        let view = self.buffers[name].view(range)?;
+        Ok(self.stream.clone_dtoh(&view)?)
+    }
+
+    /// Check a byte range before a buffer read or write, without wrapping its end.
+    fn buffer_range(&self, name: &str, offset: usize, len: usize) -> Result<std::ops::Range<usize>> {
         let Some(b) = self.buffers.get(name) else {
             bail!(Api, "no buffer `{name}`");
         };
-        let Some(end) = offset.checked_add(len).filter(|&end| end as u64 <= b.bytes) else {
-            bail!(Api, "buffer `{name}`: offset {offset} and length {len} exceed allocation {}", b.bytes);
-        };
-        let view = b.view(offset..end)?;
-        Ok(self.stream.clone_dtoh(&view)?)
+        checked_range("buffer", name, b.bytes, offset, len)
     }
 
     /// Check a byte range before a state read or write, without wrapping its end.
@@ -59,24 +62,24 @@ impl Runtime {
         let Some(s) = self.states.get(name) else {
             bail!(Api, "no state `{name}`");
         };
-        let Some(end) = offset.checked_add(len).filter(|&end| end as u64 <= s.bytes) else {
-            bail!(Api, "state `{name}`: offset {offset} and length {len} exceed allocation {}", s.bytes);
-        };
-        Ok(offset..end)
+        checked_range("state", name, s.bytes, offset, len)
     }
 
     /// Overwrite a prefix of any buffer, regardless of class (synchronous).
     pub fn write_buffer(&mut self, name: &str, data: &[u8]) -> Result<()> {
+        self.write_buffer_at(name, 0, data)
+    }
+
+    /// Overwrite `data.len()` bytes of any buffer starting at `offset`
+    /// (synchronous).
+    pub fn write_buffer_at(&mut self, name: &str, offset: usize, data: &[u8]) -> Result<()> {
         self.ctx.bind_to_thread()?;
-        let Some(b) = self.buffers.get_mut(name) else {
-            bail!(Api, "no buffer `{name}`");
-        };
-        if data.len() as u64 > b.bytes {
-            bail!(Api, "buffer `{name}`: got {} bytes, buffer is {}", data.len(), b.bytes);
+        let range = self.buffer_range(name, offset, data.len())?;
+        if !data.is_empty() {
+            let mut view = self.buffers[name].view(range)?;
+            self.stream.memcpy_htod(data, &mut view)?;
+            self.stream.synchronize()?;
         }
-        let mut view = b.view(0..data.len())?;
-        self.stream.memcpy_htod(data, &mut view)?;
-        self.stream.synchronize()?;
         Ok(())
     }
 
@@ -86,9 +89,11 @@ impl Runtime {
     pub fn write_state_at(&mut self, name: &str, offset: usize, data: &[u8]) -> Result<()> {
         self.ctx.bind_to_thread()?;
         let range = self.state_range(name, offset, data.len())?;
-        let mut view = self.states[name].view(range)?;
-        self.stream.memcpy_htod(data, &mut view)?;
-        self.stream.synchronize()?;
+        if !data.is_empty() {
+            let mut view = self.states[name].view(range)?;
+            self.stream.memcpy_htod(data, &mut view)?;
+            self.stream.synchronize()?;
+        }
         Ok(())
     }
 
@@ -273,5 +278,31 @@ impl Runtime {
         let mut ts: Vec<f32> = (0..iters).map(|i| events.elapsed_ms(i, i + 1)).collect::<Result<_>>()?;
         ts.sort_by(|a, b| a.total_cmp(b));
         Ok(ts[iters / 2])
+    }
+}
+
+fn checked_range(kind: &str, name: &str, bytes: u64, offset: usize, len: usize) -> Result<std::ops::Range<usize>> {
+    let Some(end) = offset.checked_add(len).filter(|&end| end as u64 <= bytes) else {
+        bail!(Api, "{kind} `{name}`: offset {offset} and length {len} exceed allocation {bytes}");
+    };
+    Ok(offset..end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_range_bounds_every_offset_and_rejects_overflow() {
+        for bytes in 0u64..=8 {
+            for offset in 0usize..=10 {
+                for len in 0usize..=10 {
+                    let expected = (offset as u64 + len as u64 <= bytes).then_some(offset..offset + len);
+                    assert_eq!(checked_range("buffer", "x", bytes, offset, len).ok(), expected);
+                }
+            }
+        }
+        assert!(checked_range("buffer", "x", 64, usize::MAX, 1).is_err());
+        assert!(checked_range("state", "s", u64::MAX, usize::MAX, 1).is_err());
     }
 }
