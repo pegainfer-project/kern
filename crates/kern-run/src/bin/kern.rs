@@ -38,6 +38,8 @@ enum Cmd {
         #[command(flatten)]
         opts: kern_run::dump::DumpOpts,
     },
+    /// Replay recorded calls from a dump and compare outputs. Exit 0 PASS, 1 FAIL, 2 error
+    Replay(kern_run::dump::replay::ReplayOpts),
     /// Measure a sweep of call shapes: where a program's time goes, and what its calls cost alone
     Bench {
         /// Target in kern.toml (needed when it declares several)
@@ -132,12 +134,20 @@ fn main() -> Result<()> {
         });
         std::process::exit(code);
     }
+    if let Cmd::Replay(opts) = cli.cmd {
+        let code = kern_run::dump::replay::run_cli(opts).unwrap_or_else(|e| {
+            eprintln!("error: {e:#}");
+            2
+        });
+        std::process::exit(code);
+    }
     let cfg = match &cli.cmd {
         Cmd::Verify { .. } | Cmd::Cut { .. } => None,
         _ => Config::find(cli.config.as_deref())?,
     };
     match cli.cmd {
         Cmd::Dump { target, opts } => kern_run::dump::run(opts, cfg.as_ref(), target_of(cfg.as_ref(), target)?),
+        Cmd::Replay(_) => unreachable!("handled before kern.toml discovery"),
         Cmd::Bench { target, opts } => kern_run::bench::run(opts, cfg.as_ref(), target_of(cfg.as_ref(), target)?),
         Cmd::Run { target, opts } => kern_run::run::run(opts, cfg.as_ref(), target_of(cfg.as_ref(), target)?),
         Cmd::Workload { target, manifest, opts } => {

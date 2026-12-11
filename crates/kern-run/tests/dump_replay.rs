@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kern_manifest::types::{DType, Dim, Dir, ParamType};
@@ -380,4 +381,43 @@ fn tolerance_judgment_keeps_states_integers_nans_and_read_only_exact() {
         &StorageDiff::State { diff_bytes: 1, changed_blocks: vec![[0, 64]] },
         loose
     ));
+}
+
+#[test]
+fn replay_cli_checks_flags_and_invalid_dumps_before_cuda() {
+    let help = Command::new(env!("CARGO_BIN_EXE_kern")).args(["replay", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    for flag in
+        ["--kernels", "--candidate", "--manifest", "--call-label", "--call-index", "--max-abs", "--max-ulp", "--json"]
+    {
+        assert!(text.contains(flag), "missing `{flag}` in replay --help");
+    }
+
+    let temp = Temp::new();
+    let after_only = temp.0.join("after-only");
+    write_dump(&after_only, Phase::After, vec!["before images were not captured".into()], false);
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kern"))
+            .env("CUDA_VISIBLE_DEVICES", "")
+            .arg("replay")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["no-such-dump"], "dump is incomplete"),
+        (&[after_only.to_str().unwrap()], "not self-contained for replay"),
+        (&[after_only.to_str().unwrap(), "--max-abs=-1"], "non-negative"),
+        (&[after_only.to_str().unwrap(), "--call-label", "a", "--call-index", "0"], "cannot be used with"),
+        (&[after_only.to_str().unwrap(), "--candidate", "a.json", "--manifest", "b.json"], "cannot be used with"),
+    ];
+    for (args, expected) in cases {
+        let out = run(args);
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {msg}");
+        assert!(msg.contains(expected), "{args:?}: missing `{expected}` in {msg}");
+    }
 }

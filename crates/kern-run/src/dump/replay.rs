@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
+use clap::Args;
 use kern_manifest::candidate::{self, Candidate};
 use kern_manifest::types::{Arg, BufferKind, DType, Dir};
 use kern_manifest::{Manifest, Verified};
@@ -23,6 +24,109 @@ use super::plan::{Phase, Storage, StorageKind};
 use crate::Vars;
 
 const CHUNK: usize = 4 << 20;
+
+/// Options of `kern replay`.
+#[derive(Args, Debug)]
+pub struct ReplayOpts {
+    /// Completed v1 dump directory (contains dump.json, manifest.json, and blobs/)
+    pub dir: PathBuf,
+    /// Directories of cubins (repeatable); modules resolve by pinned sha256 across all of them
+    #[arg(long)]
+    pub kernels: Vec<PathBuf>,
+    /// CUDA device ordinal
+    #[arg(long, default_value_t = 0)]
+    pub gpu: usize,
+    /// Exact recorded call labels to replay (default: every call in the dump)
+    #[arg(long, value_delimiter = ',', conflicts_with = "call_index")]
+    pub call_label: Vec<String>,
+    /// Zero-based recorded call indices to replay (default: every call in the dump)
+    #[arg(long, value_delimiter = ',', conflicts_with = "call_label")]
+    pub call_index: Vec<usize>,
+    /// Candidate op JSON spliced into the dump's manifest before replay
+    #[arg(long, conflicts_with = "manifest")]
+    pub candidate: Option<PathBuf>,
+    /// Replacement manifest JSON replayed over the dump's recorded inputs
+    #[arg(long, conflicts_with = "candidate")]
+    pub manifest: Option<PathBuf>,
+    /// Maximum allowed absolute difference for writable floating-point buffers
+    #[arg(long)]
+    pub max_abs: Option<f64>,
+    /// Maximum allowed ULP distance for writable floating-point buffers
+    #[arg(long)]
+    pub max_ulp: Option<u64>,
+    /// Print the replay report as one JSON object instead of text lines
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Execute `kern replay`, printing the report and returning 0 (PASS) or 1 (FAIL).
+pub fn run_cli(o: ReplayOpts) -> Result<i32> {
+    let tolerance = Tolerance { max_abs: o.max_abs, max_ulp: o.max_ulp }.check()?;
+    let filter = CallFilter { labels: o.call_label, indices: o.call_index };
+    let replacement = match (o.candidate, o.manifest) {
+        (Some(path), None) => Replacement::Candidate(path),
+        (None, Some(path)) => Replacement::Manifest(path),
+        (None, None) => Replacement::None,
+        (Some(_), Some(_)) => unreachable!("clap enforces --candidate / --manifest conflict"),
+    };
+    let plan = ReplayPlan::load(&o.dir, &filter, &replacement)?;
+    let report = plan.run(&o.kernels, o.gpu, tolerance)?;
+    if o.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_report(&o.dir, &report);
+    }
+    Ok(if report.passed { 0 } else { 1 })
+}
+
+fn print_report(dir: &Path, report: &ReplayReport) {
+    let verdict = if report.passed { "PASS" } else { "FAIL" };
+    println!(
+        "replay {} (program `{}` invocation {} cursor {}): {verdict}",
+        dir.display(),
+        report.program,
+        report.invocation,
+        report.cursor
+    );
+    for call in &report.calls {
+        let label = call.label.as_deref().unwrap_or("<unlabeled>");
+        let status = if call.passed { "PASS" } else { "FAIL" };
+        println!("  call #{} ({label}) [{status}]:", call.index);
+        for s in &call.storages {
+            let tag = if s.passed { "ok  " } else { "FAIL" };
+            let ro = if s.read_only { " ro" } else { "" };
+            match &s.diff {
+                StorageDiff::Buffer { cmp } => {
+                    let dt = s.dtype.map_or_else(|| "?".into(), |d| d.to_string());
+                    if cmp.identical() {
+                        println!("    [{tag}] {} ({dt}{ro}, {} B): identical", s.id, s.bytes);
+                    } else {
+                        let ulp = cmp.max_ulp.map_or_else(|| "none".into(), |u| u.to_string());
+                        println!(
+                            "    [{tag}] {} ({dt}{ro}, {} B): {}/{} diff (max_abs={:.6e}, max_ulp={ulp}, signed_zero={}, nan_one_side={})",
+                            s.id, s.bytes, cmp.n_diff, cmp.n, cmp.max_abs, cmp.signed_zero, cmp.nan_only_one_side
+                        );
+                    }
+                }
+                StorageDiff::State { diff_bytes, changed_blocks } => {
+                    if *diff_bytes == 0 {
+                        println!("    [{tag}] {} (state{ro}, {} B): identical", s.id, s.bytes);
+                    } else {
+                        let first = changed_blocks
+                            .first()
+                            .map_or_else(String::new, |r| format!(", first=[{}, {})", r[0], r[1]));
+                        println!(
+                            "    [{tag}] {} (state{ro}, {} B): {diff_bytes} diff bytes across {} block range(s){first}",
+                            s.id,
+                            s.bytes,
+                            changed_blocks.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Subset of calls within a dump to replay; empty selects every recorded call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
