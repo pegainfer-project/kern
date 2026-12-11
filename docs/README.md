@@ -32,6 +32,7 @@ The stable, flat paths below are grouped here by purpose.
 - [kern inside SGLang: a manifest as SGLang's model](sglang.md)
 - [`kern test`](test.md)
 - [`kern bench`](bench.md)
+- [`kern dump` and `kern replay`](dump.md)
 - [Speculative decode](spec-decode.md)
 - [Kernel mining](kernel-mining.md)
 - [Kernel registry: blob store and index](registry.md)

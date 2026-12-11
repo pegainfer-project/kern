@@ -179,3 +179,65 @@ the index distinguishes their records. `--call-index` and `--call-label` are
 mutually exclusive, and at least one is required. Existing `--probe-dir`
 remains a separate activation-comparison workflow and cannot be combined with
 `kern dump`.
+
+## Replaying a dump
+
+`kern replay` reloads a completed dump into a fresh standalone `Runtime`,
+restores each selected call's `before` images from the dump's blobs, executes
+that call alone, and compares every bound storage against its recorded `after`
+image. Because directly bound weights, derived carry buffers, inputs, output
+pre-images, and opaque states are already in the dump, replay needs neither
+`kern.toml` nor the original checkpoint weights:
+
+```sh
+kern replay /tmp/operator-dump --kernels /path/to/cubins --gpu 0
+```
+
+`--kernels` is repeatable (modules resolve by pinned SHA-256 across every
+directory and the registry cache). Use `--call-label` or `--call-index` to
+replay a subset of the calls recorded in the dump; when omitted, every recorded
+call runs in order. Each call restores its own `before` images before
+executing, so multiple calls in one dump and repeated replays do not leak state
+across executions.
+
+To test an alternative implementation of one or more ops on the same real
+inputs and KV state, splice a candidate JSON file (`kern_manifest::candidate`)
+or pass a replacement manifest:
+
+```sh
+kern replay /tmp/operator-dump --kernels /path/to/base --kernels /path/to/cand \
+  --candidate new_op.json --max-abs 1e-3 --max-ulp 2
+```
+
+Before opening CUDA, `kern replay` verifies `dump.json`, `manifest.json`, and
+every blob digest via the container reader, rejects dumps whose
+`replay_requirements` are non-empty (such as `--phase after` or partial
+`--range` exports) or whose phase lacks `after` references (`--phase before`),
+checks candidate/manifest compatibility, and rejects topology, peer buffer, or
+host state declarations. After loading the runtime, it verifies that every
+replayed buffer and state allocation matches the byte size recorded in the
+dump.
+
+Comparison streams in 4 MiB chunks:
+
+- **Typed buffers** are compared element by element with `kern-test`'s `Cmp`
+  statistics (`n_diff`, `signed_zero`, `nan_only_one_side`, `max_ulp`,
+  `max_abs`).
+- **Opaque states** are compared byte by byte and report differing byte counts
+  and 64-byte changed block ranges.
+- **Read-only bindings** (every argument to that storage declared `in`) are
+  checked for zero-byte modification after replay, catching unintended writes
+  by candidate kernels.
+
+By default replay requires exact bit-for-bit agreement on every storage.
+`--max-abs` and `--max-ulp` apply only to writable floating-point buffers
+(`bf16`, `f16`, `f32`, `fp8_e4m3`); one-sided NaNs, infinities against finite
+values, integer buffers, opaque states, and read-only bindings always require
+exact agreement. Pass `--json` for a single structured JSON report on stdout.
+
+Exit codes: `0` PASS (all selected calls and storages met the acceptance
+criteria), `1` FAIL (replay ran but at least one storage exceeded tolerance or
+a read-only storage changed), `2` error (invalid flags, incomplete/corrupt
+dump, unmet replay requirements, incompatible candidate/manifest, or runtime
+failure). `kern replay` is a numerical replay tool and does not measure
+performance; use `kern bench` for workload timing.
