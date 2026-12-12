@@ -58,6 +58,15 @@ def test_an_answer_wandering_past_its_replays_fails_under_load_but_not_alone():
     assert j.wanders[("pool/0", 0)] > 0.069
 
 
+def test_a_replay_served_alone_measures_no_wander():
+    e = gate.Entry("pool/0", "pool", [{"ids": [1]}], 8, list(range(8)), [-0.1] * 8, [{i: -0.1} for i in range(8)])
+    j = gate.Judge(0.0, 0.2, budget=1.0, wander=0.05)
+    j.compare("alone", gate.Ask(e), gate.Answer(list(range(8)), [-0.1] * 8), 8, alone=True)
+    assert j.wanders == {}
+    j.compare("ladder", gate.Ask(e), gate.Answer(list(range(8)), [-0.2] * 8), 8, alone=False)
+    assert j.wanders == {("pool/0", 0): 0.1} and [v.verdict for v in j.verdicts] == ["same", "same"]
+
+
 def test_most_answers_served_alone_reproducing_exactly_hold_the_rest_to_exact():
     import check
     e = gate.Entry("short/2", "short", [{"ids": [1, 2]}], 2, [5, 6], [-0.5, -0.1], [{5: -0.5}, {6: -0.1}])

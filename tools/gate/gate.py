@@ -314,7 +314,7 @@ class Judge:
         with self.lock:
             for p, m in moves(a, got, n).items():
                 self.slack[a.entry.key, p] = max(self.slack.get((a.entry.key, p), 0.0), m)
-            if mean is not None:
+            if mean is not None and not alone:
                 self.wanders[a.entry.key, a.j] = max(self.wanders.get((a.entry.key, a.j), 0.0), mean)
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
