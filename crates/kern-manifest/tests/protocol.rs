@@ -422,4 +422,6 @@ fn without_a_table_the_logits_are_the_one_float_input_of_the_draw_wide_enough_fo
     assert_eq!(with(r#"{"min": 0, "max": 2}"#), None);
     // None wide enough for every token the domain allows: none.
     assert_eq!(with(r#"{"min": 0, "max": 40}"#), None);
+    // No constant `max` to say how wide: no guess.
+    assert_eq!(with(r#"{"min": 0}"#), None);
 }

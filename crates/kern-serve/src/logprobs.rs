@@ -20,12 +20,14 @@ pub struct Ask {
 }
 
 /// One token's log-probability under its row, its rank (vocabulary
-/// entries scoring at least as high, itself included) and the row's best `k`.
+/// entries scoring at least as high, itself included), the row's best `k`,
+/// and whether nothing in the row scores higher (`best`, ties included).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Score {
     pub logprob: f32,
     pub rank: u32,
     pub top: Vec<(u32, f32)>,
+    pub best: bool,
 }
 
 impl From<Score> for TokenLogprob {
@@ -76,6 +78,7 @@ pub fn score(logits: &[f32], token: u32, k: usize) -> Score {
     Score {
         logprob: lp(at),
         rank: logits.iter().filter(|&&x| x >= at).count() as u32,
+        best: at == max,
         top: order.into_iter().map(|t| (t, lp(logits[t as usize]))).collect(),
     }
 }

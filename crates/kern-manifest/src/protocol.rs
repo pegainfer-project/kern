@@ -236,7 +236,8 @@ pub struct Forward {
 /// `r`'s, still whole once the program is done (nothing after the draw
 /// writes it). `vocab` is the rows of the table the tokens index; a
 /// manifest that names no table has it found by shape: the one such float
-/// input of the draw whose rows hold every token the domain allows.
+/// input of the draw whose rows hold every token the domain's constant
+/// `max` allows (no `max`, no guess).
 /// Nothing proves a guess right, so a server checks it on every greedy
 /// draw it scores (the drawn token must be its row's best).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,8 +266,8 @@ fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logi
         None => None,
     };
     let past = match domain.and_then(|d| d.max.as_ref()) {
-        Some(crate::types::Bound::Int(v)) => u64::try_from(*v).ok()?,
-        _ => 0,
+        Some(crate::types::Bound::Int(v)) => u64::try_from(*v).ok(),
+        _ => None,
     };
     fn dirs<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(&'a str, u64, Option<Dir>)> {
         let op = m.ops.get(&c.op);
@@ -298,7 +299,7 @@ fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logi
         .collect();
     let (name, dtype, vocab) = match declared {
         Some(v) => rows.into_iter().find(|r| r.2 == v)?,
-        None => match rows.into_iter().filter(|r| r.2 > past).collect::<Vec<_>>()[..] {
+        None => match rows.into_iter().filter(|r| past.is_some_and(|p| r.2 > p)).collect::<Vec<_>>()[..] {
             [r] => r,
             _ => return None,
         },

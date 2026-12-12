@@ -311,14 +311,15 @@ struct Seq {
 
 /// Why `scores` cannot be what a greedy draw of `toks` read: a drawn
 /// token that is not its row's best means the scores came from another
-/// buffer than the draw's (the protocol found it by shape).
+/// buffer than the draw's (the protocol found it by shape). It proves the
+/// argmax only: a monotone transform the draw fuses (a softcap, a
+/// temperature) leaves the order, and the check, as they were.
 fn misread(sampling: &Sampling, toks: &[u32], scores: &[Option<Score>]) -> Option<String> {
     if *sampling != Sampling::GREEDY {
         return None;
     }
-    let best = |s: &Score| s.rank == 1 || s.top.first().is_some_and(|t| t.1 == s.logprob);
     toks.iter().zip(scores).find_map(|(t, s)| match s {
-        Some(s) if !best(s) => Some(format!(
+        Some(s) if !s.best => Some(format!(
             "greedy token {t} ranks {} in the logits it was scored with: they are not the ones it was drawn from; logprobs refused",
             s.rank
         )),
@@ -342,8 +343,26 @@ impl Seq {
     /// otherwise the last token is the next step's input. Returns how many
     /// tokens were emitted and whether the sequence finished.
     /// `scores` is parallel to `toks` when the request asked for them.
-    fn emit(&mut self, toks: &[u32], scores: Vec<Option<Score>>, ledger: &mut RequestLedger) -> (u64, bool) {
-        if let Some(bad) = misread(&self.sampling, toks, &scores) {
+    /// `scoring` is whether the server still serves scores: a misread
+    /// turns it off for good, and fails every request that asked for them.
+    fn emit(
+        &mut self,
+        toks: &[u32],
+        scores: Vec<Option<Score>>,
+        scoring: &mut bool,
+        ledger: &mut RequestLedger,
+    ) -> (u64, bool) {
+        let refused = match misread(&self.sampling, toks, &scores) {
+            Some(bad) => {
+                *scoring = false;
+                Some(bad)
+            }
+            None if !*scoring && scores.iter().any(Option::is_some) => Some(
+                "logprobs refused: a greedy draw showed the scores are not the logits tokens are drawn from".into(),
+            ),
+            None => None,
+        };
+        if let Some(bad) = refused {
             warn!(request = %self.id, "{bad}");
             ledger.fail(self.id, bad);
             return (0, true);
@@ -984,7 +1003,7 @@ impl<E: Run> KernScheduler<E> {
         };
         self.checkpoint(&mut seq)?;
         if let (Some(tok), score) = first {
-            let (emitted, done) = seq.emit(&[tok], vec![score], ledger);
+            let (emitted, done) = seq.emit(&[tok], vec![score], &mut self.scores, ledger);
             self.stats.tokens += emitted;
             if done {
                 self.finish(seq);
@@ -1208,7 +1227,7 @@ impl<E: Run> KernScheduler<E> {
             // every accepted one after it.
             let taken = toks.len().max(1);
             s.advance(std::iter::once(s.next).chain(toks[..taken - 1].iter().copied()));
-            let (n, done) = s.emit(&toks, vec![scores[i].take()], ledger);
+            let (n, done) = s.emit(&toks, vec![scores[i].take()], &mut self.scores, ledger);
             self.stats.tokens += n;
             if done {
                 self.finish(s);
@@ -1322,14 +1341,15 @@ mod tests {
 
     #[test]
     fn a_greedy_token_scored_below_its_rows_best_refuses_the_scores() {
-        let score = |rank, logprob, top: &[(u32, f32)]| Some(Score { logprob, rank, top: top.to_vec() });
+        let scored = |logits: &[f32], token: u32, k: usize| Some(crate::logprobs::score(logits, token, k));
         let greedy = Sampling::GREEDY;
-        assert_eq!(misread(&greedy, &[5], &[score(1, -0.1, &[(5, -0.1)])]), None);
-        assert_eq!(misread(&greedy, &[5], &[score(2, -0.7, &[(9, -0.7), (5, -0.7)])]), None);
-        assert!(misread(&greedy, &[5, 6], &[score(1, -0.1, &[]), score(3, -2.0, &[(1, -0.2)])])
-            .is_some_and(|m| m.contains("token 6 ranks 3")));
+        assert_eq!(misread(&greedy, &[0], &[scored(&[2.0, 1.0], 0, 1)]), None);
+        // Tied for the best, with no alternatives asked for: still the argmax.
+        assert_eq!(misread(&greedy, &[0], &[scored(&[1.0, 1.0, 0.0], 0, 0)]), None);
+        assert!(misread(&greedy, &[0, 2], &[scored(&[2.0, 1.0], 0, 0), scored(&[3.0, 1.0, 0.0], 2, 0)])
+            .is_some_and(|m| m.contains("token 2 ranks 3")));
         let sampled = Sampling { temperature: 1.0, ..Sampling::GREEDY };
-        assert_eq!(misread(&sampled, &[5], &[score(3, -2.0, &[(1, -0.2)])]), None);
+        assert_eq!(misread(&sampled, &[2], &[scored(&[3.0, 1.0, 0.0], 2, 0)]), None);
         assert_eq!(misread(&greedy, &[5], &[None]), None);
     }
 
