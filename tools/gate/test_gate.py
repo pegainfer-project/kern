@@ -266,10 +266,18 @@ def test_a_verdict_keeps_its_batch_and_the_candidates_own_scores_where_it_parts(
 def test_the_tie_bound_comes_from_requests_only_one_calibration_run_saw_flip():
     import check
     gaps = [[1, "pool/59", 13, 1.9], [2, "pool/59", 9, 1.3], [1, "pool/3", 4, 0.4], [2, "pool/8", 2, 0.2], [2, "pool/3", 5, 0.3]]
-    assert abs(check.tie_of(gaps, 2) - 0.3) < 1e-9
+    assert abs(check.tie_of(gaps, 2) - 0.3) < 1e-9 and check.repeated(gaps) == {"pool/59": 1.9, "pool/3": 0.4}
     assert abs(check.tie_of(gaps[:1] + gaps[2:3], 1) - 2.85) < 1e-9
-    assert check.tie_of(gaps[:2], 2) == 0.1
+    assert abs(check.tie_of(gaps[:2], 2) - 2.85) < 1e-9
 
+
+def test_a_request_that_flipped_in_several_calibrations_may_flip_anywhere_by_as_much():
+    e = gate.Entry("pool/0", "pool", [{"ids": [1]}], 3, [5, 7, 9], [-0.1, -0.5, -0.1], [{5: -0.1}, {7: -0.5, 6: -1.0}, {9: -0.1}], flips=0.4)
+    j = gate.Judge(0.0, 0.2)
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 6, 9]), 3, alone=False)
+    e.flips = 0.0
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 6, 9]), 3, alone=False)
+    assert [v.verdict for v in j.verdicts] == ["near_tie", "FAIL"]
 
 if __name__ == "__main__":
     for name, f in list(globals().items()):

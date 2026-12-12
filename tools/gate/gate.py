@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 TOP = 20
-VERSION = 1
+VERSION = 2
 REQUEST_TOKENS = 8
 REQUEST_FLOOR = 0.01
 
@@ -110,6 +110,7 @@ class Entry:
     top: list[dict] = field(default_factory=list)
     slack: dict[int, float] = field(default_factory=dict)
     wander: dict[int, float] = field(default_factory=dict)
+    flips: float = 0.0
 
 
 @dataclass
@@ -170,7 +171,7 @@ def load(path: Path) -> Recording:
             d["wander"] = {int(k): v for k, v in d.get("wander", {}).items()}
             entries[d["key"]] = Entry(**d)
     if head.get("version") != VERSION:
-        raise SystemExit(f"{path}: recording version {head.get('version')}, this gate reads {VERSION}")
+        raise SystemExit(f"{path}: recording version {head.get('version')}, this gate reads {VERSION}: rerecord it (record.py), then calibrate")
     return Recording(head, corpus, entries)
 
 
@@ -319,7 +320,7 @@ class Judge:
         if got.ids is None and "timed out" in (got.error or ""):
             self.hung.set()
         slack = a.entry.slack
-        verdict, detail, drift, gap = judge(a.want(), got, n, lambda k: self.tie + (1 + self.budget) * slack.get(a.j + k, 0.0))
+        verdict, detail, drift, gap = judge(a.want(), got, n, lambda k: max(self.tie, 1.5 * a.entry.flips) + (1 + self.budget) * slack.get(a.j + k, 0.0))
         mean = sum(drift) / len(drift) if len(drift) >= REQUEST_TOKENS else None
         if mean is not None and not alone and self.wander is not None and verdict != "FAIL":
             seen = max(a.entry.wander.get(a.j, self.wander), REQUEST_FLOOR)
