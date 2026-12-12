@@ -3,6 +3,7 @@
 pub mod artifact;
 pub mod capture;
 pub mod plan;
+pub mod replay;
 
 mod cli;
 mod stage;
