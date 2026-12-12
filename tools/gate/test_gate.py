@@ -349,23 +349,68 @@ def test_a_boundary_that_never_failed_stays_planned_once_any_manifest_named_it()
 def test_checks_of_another_shape_or_a_shrunk_known_file_are_not_compared():
     import compare
     s = {"plan": {"sha256": "a", "base": None}, "record": {"sha256": "r"}, "model": "m", "shape": {"max_seqs": 8}, "tier": "fast",
-         "known": {"integers": [1, 2], "cases": ["x"]}}
+         "known": {"integers": [1, 2], "cases": []}}
     c = {**s, "plan": {"sha256": "b", "base": "a"}}
-    assert compare.incomparable(s, c) == []
-    assert len(compare.incomparable(s, {**c, "shape": {"max_seqs": 16}})) == 1
-    assert len(compare.incomparable(s, {**c, "plan": {"sha256": "b", "base": None}})) == 1
-    assert len(compare.incomparable(s, {**c, "known": {"integers": [1], "cases": []}})) == 2
+    disk = {"integers": [1, 2], "cases": []}
+    assert compare.incomparable(s, c, disk) == []
+    assert len(compare.incomparable(s, {**c, "shape": {"max_seqs": 16}}, disk)) == 1
+    assert len(compare.incomparable(s, {**c, "plan": {"sha256": "b", "base": None}}, disk)) == 1
+    assert len(compare.incomparable(s, {**c, "known": {"integers": [1], "cases": []}}, disk)) == 1
+    assert len(compare.incomparable(s, c, {"integers": [2], "cases": []})) == 1
+
+
+LADDER = {"steps": [{"phase": "ladder", "asks": [["pool/57", 0]] * k, "n": 16, "alone": False} for k in (2, 3, 4)]}
+
+
+def lv(step, slot, ids, div, verdict="FAIL"):
+    return {"source": "answer", "phase": "ladder", "key": "pool/57", "n": 16, "prompt": "p", "verdict": verdict,
+            "ids": ids, "diverge": div, "detail": "", "step": step, "slot": slot}
+
+
+def test_an_acceptance_covers_the_one_step_and_slot_it_was_accepted_in():
+    """Noah on #189: one key in every ladder batch."""
+    import compare
+    base = [lv(0, 0, [1, 2], None, "same"), lv(1, 0, [1, 2], None, "same"), lv(2, 0, [1, 9], [1, 9])]
+    known = compare.update({"integers": [], "cases": []}, base, LADDER, False, ["ladder:pool/57"], None, log=lambda m: None)
+    assert [c["step"]["asks"] for c in known["cases"]] == [[["pool/57", 0]] * 4]
+    rows = compare.judge(base, base, known, LADDER, LADDER)
+    assert [(r["rel"], r["blocks"]) for r in rows] == [("same", False), ("same", False), ("unchanged", False)]
+    spread = [lv(0, 0, [1, 9], [1, 9]), lv(1, 0, [1, 9], [1, 9]), lv(2, 0, [1, 9], [1, 9])]
+    assert [(r["rel"], r["blocks"]) for r in compare.judge(base, spread, known, LADDER, LADDER)] == [("new", True), ("new", True), ("unchanged", False)]
+    assert compare.picks("ladder:pool/57@2.0", base[2]) and not compare.picks("solo:pool/57", base[2]) and not compare.picks("pool/57@1.0", base[2])
 
 
 def test_an_acceptance_holds_while_the_answer_leaves_the_recording_at_the_same_place_for_the_same_token():
     import compare
-    v = lambda ids, div: {"source": "answer", "phase": "solo", "key": "short/5", "n": 16, "prompt": "p", "verdict": "FAIL",
-                          "ids": ids, "diverge": div, "detail": "", "step": 0}
-    known = {"integers": [], "cases": [{"phase": "solo", "key": "short/5", "n": 16, "prompt": "p", "since": "2026-12-12", "accepted": [7, 5], "ids": [1, 5, 3]}]}
-    rows = compare.judge([v([1, 5, 3], [7, 5])], [v([1, 5, 4], [7, 5])], known)
+    known = {"integers": [], "cases": [{"phase": "ladder", "key": "pool/57", "n": 16, "prompt": "p", "step": LADDER["steps"][2], "slot": 0,
+                                        "since": "2026-12-12", "accepted": [1, 9], "ids": [1, 9, 3]}]}
+    rows = compare.judge([lv(2, 0, [1, 9, 3], [1, 9])], [lv(2, 0, [1, 9, 4], [1, 9])], known, LADDER, LADDER)
     assert [(r["rel"], r["blocks"], r["tail"]) for r in rows] == [("changed", False, True)]
-    rows = compare.judge([v([1, 5, 3], [7, 5])], [v([1, 6, 3], [7, 6])], known)
-    assert rows[0]["blocks"]
+    assert compare.judge([lv(2, 0, [1, 9, 3], [1, 9])], [lv(2, 0, [1, 8, 3], [1, 8])], known, LADDER, LADDER)[0]["blocks"]
+
+
+def test_a_candidate_that_stopped_early_or_names_unlearned_integers_gets_no_verdict():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        rec = recording()
+        gate.save(d / "ref.json.gz", rec)
+        known = d / "known.json"
+        fake = Fake(rec)
+        fake.bugs = {"short/2": 7}
+        assert check_run(fake, d / "ref.json.gz", d / "base", {64}, known) == 1
+        assert check_run(fake, d / "ref.json.gz", d / "new", {65}, known, plan=d / "base" / "plan.json", learn=False) == 2
+        import check
+        import sys
+        m = d / "base.manifest.json"
+        argv = ["check.py", "--url", fake.url, "--record", str(d / "ref.json.gz"), "--out", str(d / "ff"), "--tier", "fast", "--max-seqs", "8",
+                "--slots", "4", "--manifest", str(m), "--known", str(known), "--plan", str(d / "base" / "plan.json"), "--fail-fast"]
+        old, sys.argv = sys.argv, argv
+        try:
+            assert check.main() == 1
+        finally:
+            sys.argv = old
+        assert compare_run(d / "base", d / "ff", known, "--accept", "short/2")[0] == 2
+        assert not known.exists() or not json.loads(known.read_text())["cases"]
 
 
 if __name__ == "__main__":

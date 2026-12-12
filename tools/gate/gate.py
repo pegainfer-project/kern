@@ -205,7 +205,8 @@ def turn2(e: Entry, rng: random.Random, corpus_len: int) -> Entry:
 class Verdict:
     """`source`: an `answer` (`ids` as served, none on an error), the
     `drift` over the phases so far, or a length the recording lacks
-    (`missing`); `step`: the plan step it came from; `diverge`: where the
+    (`missing`); `step`: the plan step it came from, `slot` its place in
+    that step's asks (those sent beside follow); `diverge`: where the
     answer first left the recording and the token it took there (none past
     its end)."""
     t: float
@@ -222,6 +223,7 @@ class Verdict:
     n: int | None = None
     ids: list[int] | None = None
     diverge: list | None = None
+    slot: int | None = None
 
 
 def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float]) -> tuple[str, str, list[float], float | None]:
@@ -314,7 +316,7 @@ class Judge:
         print(f"  FAIL t={self.now()}s {v.phase} {v.key}: {detail}", flush=True)
         self.failed.set()
 
-    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool, step: int | None = None) -> None:
+    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool, step: int | None = None, slot: int | None = None) -> None:
         """`alone`: served by itself, cold, as the recording was; an ask that
         continues a recorded answer is prefilled where the recording decoded,
         and is judged as one under load. A position the trusted endpoint's
@@ -343,7 +345,7 @@ class Judge:
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
         self.record(phase, a.key, verdict, detail, alone=alone, scored=bool(got.lps), drift=drift, gap=gap, step=step, n=n, ids=got.ids,
-                    diverge=divergence(a.want()[0][:n], got.ids))
+                    diverge=divergence(a.want()[0][:n], got.ids), slot=slot)
 
 
 # ---------------------------------------------------------------- drift
@@ -476,8 +478,7 @@ class Plan:
 
     @property
     def sha256(self) -> str:
-        import hashlib
-        return hashlib.sha256(json.dumps([s.json() for s in self.steps], sort_keys=True).encode()).hexdigest()
+        return digest([s.json() for s in self.steps])
 
     @staticmethod
     def of(d: dict) -> "Plan":
@@ -492,6 +493,11 @@ class Plan:
         run = [st for st in fresh if st.phase in TIERS[self.tier]]
         order = sorted([*self.steps, *run], key=lambda st: PHASES.index(st.phase))
         return replace(self, steps=tuple(order), skipped=tuple(dict.fromkeys([*self.skipped, *(st for st in fresh if st not in run)])))
+
+
+def digest(x) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()
 
 
 def edges(values, lo: int, hi: int) -> list[int]:
@@ -543,7 +549,7 @@ class Gate:
     judge: Judge
     after_phase: Callable[[str], None] | None = None
 
-    def run(self, i: int, st: Step) -> None:
+    def run(self, i: int, st: Step, offset: int = 0) -> None:
         """Step `i` of the plan: sent at once (with whatever runs beside it), each answer judged."""
         j = self.judge
         if j.hung.is_set() or (j.fail_fast and j.failed.is_set()):
@@ -552,7 +558,7 @@ class Gate:
             j.record(st.phase, st.missing, "FAIL", f"the recording answers no prompt of {st.missing}: record it (record.py --extend --lengths N)",
                      source="missing", step=i)
             return
-        side = threading.Thread(target=self.run, args=(i, st.beside)) if st.beside else None
+        side = threading.Thread(target=self.run, args=(i, st.beside, offset + len(st.asks))) if st.beside else None
         if side:
             side.start()
         asks = [Ask(self.rec.entries[k], jj) for k, jj in st.asks]
@@ -561,8 +567,8 @@ class Gate:
         wait = 60 + len(prompts) + sum(map(len, prompts)) / 1000
         with ThreadPoolExecutor(len(asks)) as ex:
             gots = list(ex.map(lambda x: self.client.complete(prompts[x], take[x], wait), range(len(asks))))
-        for a, got, t in zip(asks, gots, take):
-            j.compare(st.phase, a, got, t, st.alone and len(asks) == 1, step=i)
+        for x, (a, got, t) in enumerate(zip(asks, gots, take)):
+            j.compare(st.phase, a, got, t, st.alone and len(asks) == 1, step=i, slot=offset + x)
         if side:
             side.join()
 

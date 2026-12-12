@@ -47,6 +47,11 @@ def load_known(path: Path | None) -> dict:
     return json.loads(path.read_text()) if path and path.exists() else {"integers": [], "cases": []}
 
 
+def case_id(c: dict) -> str:
+    """A kept case: the step it was sent in (by content), its slot there, and its prompt."""
+    return f"{gate.digest(c['step'])[:16]}|{c['slot']}|{c['prompt']}"
+
+
 def save_known(path: Path, known: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({**known, "integers": sorted(set(known["integers"]))}, indent=1) + "\n")
@@ -99,6 +104,11 @@ def main() -> int:
     chunk = a.chunk or rec.header["chunk"]
     known = load_known(a.known)
     named = set().union(*(manifest_integers(json.loads(m.read_text())) for m in a.manifest))
+    unknown = named - set(known["integers"])
+    if a.known and unknown and not a.learn:
+        print(f"the manifests name {len(unknown)} integers {a.known} lacks (e.g. {sorted(unknown)[:8]}): pass --learn and commit it, "
+              "or a later check stops covering them", file=sys.stderr)
+        return NO_VERDICT
     if a.learn and a.known:
         known = {**known, "integers": sorted(set(known["integers"]) | named)}
         save_known(a.known, known)
@@ -143,7 +153,7 @@ def main() -> int:
         "budget": judge.budget, "marks": marks,
         "plan": {"sha256": plan.sha256, "steps": len(plan.steps), "base": base and base.sha256, "skipped": [st.json() for st in plan.skipped]},
         "model": client.model, "shape": {"max_seqs": a.max_seqs, "slots": a.slots, "chunk": chunk, "rows": a.rows},
-        "known": {"integers": sorted(known["integers"]), "cases": sorted("|".join(map(str, (c["phase"], c["key"], c["n"], c["prompt"]))) for c in known["cases"])},
+        "known": {"integers": sorted(known["integers"]), "cases": sorted(map(case_id, known["cases"]))},
         "record": {"sha256": hashlib.sha256(a.record.read_bytes()).hexdigest(), "calibrations": (rec.header.get("noise") or {}).get("runs", 0),
                    "tie": tie, "wander": wander},
         "comparisons": sum(v.phase != "drift" for v in vs), "scored": sum(v.scored for v in vs),

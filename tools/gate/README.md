@@ -58,7 +58,7 @@ python3 tools/gate/check.py --url ... --record ref.json.gz --out pr/ --tier fast
 python3 tools/gate/compare.py --base base/ --cand pr/ --known tools/gate/known/<model>.json [--retain] [--accept KEY ...] [--rev REV]
 ```
 
-`compare.py` pairs each request by phase, key, tokens judged and occurrence, and relates it to the baseline:
+`compare.py` pairs each request by the plan step it was sent in (by the step's content, so steps a candidate adds don't shift the others), its slot in that step and its occurrence. It relates each one to the baseline:
 
 | Relation | Baseline | Candidate |
 |---|---|---|
@@ -68,13 +68,21 @@ python3 tools/gate/compare.py --base base/ --cand pr/ --known tools/gate/known/<
 | `resolved` | FAIL | passed |
 | `untested` | served it | did not, or the other way round (and passed) |
 
-These relations are the report, and none of them excuses a FAIL. Every FAIL of the candidate's blocks (exit 1), including an `unchanged` one, except a **known difference**: a case in the known file that someone accepted with `--accept KEY`. Accepting is a change to a committed file, so it gets reviewed like code. An accepted case matches by where the answer first leaves the recording and the token it takes there. A different tail after that point is reported, but does not block. The report lists every accepted case and how long it has been accepted. An accepted case that the candidate now passes also blocks until its acceptance is cleared (`--retain` clears it), so a later regression to the same wrong token is not let through.
+These relations are the report, and none of them excuses a FAIL. Every FAIL of the candidate's blocks (exit 1), including an `unchanged` one, except a **known difference**: a case in the known file that someone accepted with `--accept KEY`, `PHASE:KEY` or `PHASE:KEY@STEP.SLOT` (the form the report prints). Each accepted answer is printed. A case is one step and slot: an entry that the ladder sends in every batch size is accepted only in the batch where it failed, and the same wrong token in another batch is `new` and blocks. Accepting is a change to a committed file, so it gets reviewed like code. An accepted case matches by where the answer first leaves the recording and the token it takes there. A different tail after that point is reported, but does not block. The report lists every accepted case and how long it has been accepted. An accepted case that the candidate now passes also blocks until its acceptance is cleared (`--retain` clears it), so a later regression to the same wrong token is not let through.
 
 `tools/gate/known/<model>.json` holds:
 - `integers`: every integer any manifest of the model has named. It only grows, through `--learn`.
 - `cases`: requests kept in every plan, each with its prompt's hash, the step it was sent in, when it was added and, when accepted, the divergence and IDs. `--retain` adds every request the candidate failed. A case outside the tier being checked is listed as skipped in `summary.json`.
 
-`compare.py` refuses to compare (exit 2) when the two checks differ in recording, model, shape (`--max-seqs`, `--slots`, chunk, `--rows`) or tier, when the candidate was not checked on the baseline's plan, or when the candidate's known integers or cases lack any of the baseline's.
+`compare.py` refuses to compare (exit 2) when:
+- the two checks differ in recording, model, shape (`--max-seqs`, `--slots`, chunk, `--rows`) or tier;
+- the candidate was not checked on the baseline's plan;
+- the known integers or cases the candidate used, or those in the `--known` file, lack any of the baseline's;
+- the candidate has no verdict on a request of the baseline's (it stopped early: don't use `--fail-fast` for PR checks).
+
+`check.py --known` without `--learn` refuses to run (exit 2) when the manifests name integers the known file lacks.
+
+When a `changed` answer leaves the recording at the same position for the same token as the baseline's, with a different tail, the report says so.
 
 ## How answers are judged
 
