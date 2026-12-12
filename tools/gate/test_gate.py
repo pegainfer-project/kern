@@ -254,6 +254,15 @@ def test_an_endpoint_that_stops_scoring_midway_is_reported_where_it_stopped():
     assert check.scores_lost(vs[:2]) is None
 
 
+def test_a_verdict_keeps_its_batch_and_the_candidates_own_scores_where_it_parts():
+    e = gate.Entry("pool/0", "pool", [{"ids": [1]}], 3, [5, 7, 9], [-0.1] * 3, [{5: -0.1}, {7: -0.5, 6: -0.6}, {9: -0.1}])
+    j = gate.Judge(0.0, 0.2)
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 6, 9], [-0.1, -0.4, -0.1], [{5: -0.1}, {6: -0.4, 7: -0.45}, {9: -0.1}]), 3, alone=False, batch=24)
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 7, 9], [-0.1] * 3, [{5: -0.1}, {7: -0.5}, {9: -0.1}]), 3, alone=False, batch=24)
+    j.compare("ladder", gate.Ask(e), gate.Answer([5, 6, 9]), 3, alone=False)
+    assert [(v.batch, v.own) for v in j.verdicts] == [(24, [-0.45, -0.4]), (24, None), (1, None)]
+
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):
