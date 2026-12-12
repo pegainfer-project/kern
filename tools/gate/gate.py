@@ -481,7 +481,8 @@ def run_phases(g: Gate, tier: str, log) -> dict:
     # 2. the batch ladder: every bucket edge and the row after it
     sizes = set(s.buckets) | ({v for v in s.dictionary if v <= s.max_seqs} if tier == "full" else set())
     for n in sorted({n for v in sizes for n in (v, v + 1) if 2 <= n <= s.max_seqs}):
-        g.send("ladder", [pool[i % len(pool)] for i in range(n)], 16)
+        for start in range(0, len(pool) if g.whole_pool else 1, n):
+            g.send("ladder", [pool[(start + i) % len(pool)] for i in range(n)], 16)
     mark("ladder")
 
     # 3. churn: every state slot taken and recycled, then the pool again and one-token prompts
