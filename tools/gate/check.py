@@ -109,7 +109,7 @@ def main() -> int:
     marks = gate.run_phases(g, a.tier, log)
     lost = scores_lost(judge.verdicts)
     if lost:
-        judge.record("scores", lost[0].key, "FAIL", f"the endpoint stopped scoring at t={lost[0].t}s after {lost[1]} scored answers; every later answer is judged by token alone")
+        judge.record("scores", lost[0].key, "FAIL", f"the endpoint stopped scoring at t={lost[0].t}s after {lost[1]} scored answers; {lost[2]} answers from there on came back unscored and were judged by token alone")
     vs = judge.verdicts
     drift = gate.total(gate.moments(vs))
     fails = [v for v in vs if v.verdict == "FAIL"]
@@ -136,12 +136,12 @@ def main() -> int:
     return 1 if fails else 0
 
 
-def scores_lost(vs: list[gate.Verdict]) -> tuple[gate.Verdict, int] | None:
-    """The first answer served without scores after one served with them, and how many came scored before it."""
+def scores_lost(vs: list[gate.Verdict]) -> tuple[gate.Verdict, int, int] | None:
+    """The first answer served without scores after one served with them, how many came scored before it, and how many came unscored from it on."""
     answered = sorted((v for v in vs if v.phase not in ("drift", "scores") and not v.detail.startswith("no answer")), key=lambda v: v.t)
     first = next((i for i, v in enumerate(answered) if v.scored), None)
-    after = None if first is None else next((v for v in answered[first:] if not v.scored), None)
-    return None if after is None else (after, sum(v.scored for v in answered if v.t <= after.t))
+    at = None if first is None else next((i for i in range(first, len(answered)) if not answered[i].scored), None)
+    return None if at is None else (answered[at], sum(v.scored for v in answered[:at]), sum(not v.scored for v in answered[at:]))
 
 
 def drift_summary(a, vs: list[gate.Verdict], noise, done: list[str], judge: gate.Judge) -> dict:

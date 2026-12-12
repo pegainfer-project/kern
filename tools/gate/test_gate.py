@@ -226,7 +226,9 @@ def test_token_ids_come_back_from_the_wire():
     c = {"token_ids": [11, 12], "logprobs": {"token_logprobs": [-0.1, -0.2],
          "top_logprobs": [{"token_id:11": -0.1, "token_id:3": -2.0}, {"token_id:12": -0.2}]}}
     a = gate.parse(c)
-    assert a.ids == [11, 12] and a.top[0] == {11: -0.1, 3: -2.0}
+    assert a.ids == [11, 12] and a.top[0] == {11: -0.1, 3: -2.0} and a.scored
+    assert gate.parse({"token_ids": [], "logprobs": {"token_logprobs": [], "top_logprobs": []}}).scored
+    assert not gate.parse({"token_ids": [5], "logprobs": None}).scored
 
 
 def test_an_endpoint_that_stops_scoring_midway_is_reported_where_it_stopped():
@@ -235,8 +237,10 @@ def test_an_endpoint_that_stops_scoring_midway_is_reported_where_it_stopped():
     vs = [V(1.0, "solo", "short/1", "same", scored=True), V(2.0, "solo", "short/2", "same", scored=True),
           V(2.5, "ladder", "pool/3", "FAIL", "no answer: HTTP 500"), V(3.0, "ladder", "pool/4", "same"),
           V(4.0, "ladder", "pool/5", "same"), V(5.0, "drift", "solo", "FAIL", "mean drift")]
-    lost, n = check.scores_lost(vs)
-    assert (lost.key, n) == ("pool/4", 2)
+    lost, before, after = check.scores_lost(vs)
+    assert (lost.key, before, after) == ("pool/4", 2, 2)
+    back = vs[:4] + [V(4.0, "ladder", "pool/5", "same", scored=True)]
+    assert check.scores_lost(back)[1:] == (2, 1)
     assert check.scores_lost([V(1.0, "solo", "short/1", "same"), V(2.0, "solo", "short/2", "same")]) is None
     assert check.scores_lost(vs[:2]) is None
 
