@@ -111,7 +111,7 @@ fn a_cell_asking_for_scores_is_scored_by_its_owner_alone() {
     let f = st.forward(r.protocol(), 1).unwrap();
     let asks: Vec<Vec<Ask>> = st.items(&f).into_iter().map(|i| i.scores).collect();
     assert_eq!(asks, [vec![], vec![Ask { row: 0, k: 5 }], vec![], vec![]]);
-    let s = Score { logprob: -0.5, rank: 1, top: vec![(101, -0.5)] };
+    let s = Score { logprob: -0.5, rank: 1, top: vec![(101, -0.5)], best: true };
     let mut answers: Vec<Answer> =
         (0..4).map(|q| Answer { tokens: vec![100 + q, 0, 0, 0], ..Answer::default() }).collect();
     answers[1].scores = vec![s.clone()];

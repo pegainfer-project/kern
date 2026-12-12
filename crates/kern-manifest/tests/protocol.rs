@@ -397,3 +397,31 @@ fn a_forward_is_scored_from_the_logits_its_draw_reads() {
     decode(&mut m2).calls.push(call(r#"{"op": "draw", "args": [{"buf": "logits"}, {"buf": "next_token"}]}"#));
     assert_eq!(logits(&m2), None);
 }
+
+#[test]
+fn without_a_table_the_logits_are_the_one_float_input_of_the_draw_wide_enough_for_every_token() {
+    let buf = |s: &str| serde_json::from_str::<Buffer>(s).unwrap();
+    let call = |s: &str| serde_json::from_str::<Call>(s).unwrap();
+    let with = |domain: &str| {
+        let mut m = plain();
+        m.buffers.insert("h".into(), buf(r#"{"kind": "input", "dtype": "bf16", "shape": ["seqs", 8]}"#));
+        m.buffers.insert("logits".into(), buf(r#"{"kind": "workspace", "dtype": "f32", "shape": ["seqs", 40]}"#));
+        m.buffers.insert("bias".into(), buf(r#"{"kind": "input", "dtype": "f32", "shape": ["seqs", 4]}"#));
+        m.buffers.get_mut("next_token").unwrap().domain = Some(serde_json::from_str(domain).unwrap());
+        m.ops.insert("lm".into(), op(&["in buffer<bf16>", "out buffer<f32>"]));
+        m.ops.insert("draw".into(), op(&["in buffer<f32>", "in buffer<f32>", "out buffer<i64>"]));
+        let d = m.programs.get_mut("decode").unwrap();
+        d.calls.push(call(r#"{"op": "lm", "args": [{"buf": "h"}, {"buf": "logits"}]}"#));
+        d.calls.push(call(r#"{"op": "draw", "args": [{"buf": "logits"}, {"buf": "bias"}, {"buf": "next_token"}]}"#));
+        protocol(&m).unwrap().forwards.into_iter().find(|f| f.name == "decode").unwrap().logits
+    };
+    let found = Some(Logits { buf: "logits".into(), dtype: DType::F32, vocab: 40 });
+    // Padded past the tokenizer's ids, as a real vocabulary often is.
+    assert_eq!(with(r#"{"min": 0, "max": 31}"#), found);
+    // Two inputs wide enough are two guesses: none.
+    assert_eq!(with(r#"{"min": 0, "max": 2}"#), None);
+    // None wide enough for every token the domain allows: none.
+    assert_eq!(with(r#"{"min": 0, "max": 40}"#), None);
+    // No constant `max` to say how wide: no guess.
+    assert_eq!(with(r#"{"min": 0}"#), None);
+}

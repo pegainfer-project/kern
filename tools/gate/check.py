@@ -119,7 +119,7 @@ def main() -> int:
         "same": sum(v.verdict == "same" for v in vs), "near_tie": sum(v.verdict == "near_tie" for v in vs),
         "fail": len(fails), "first_fail": fails[0].__dict__ if fails else None,
         "drift": {"positions": drift.n, "mean": drift.mean, "se": drift.se if drift.n > 1 else None,
-                  "verdict": None if a.calibrate else gate.drift_verdict(gate.moments(vs), noise, done, judge.budget, a.sigmas)[1]},
+                  **drift_summary(a, vs, noise, done, judge)},
     }
     (a.out / "verdicts.jsonl").write_text("".join(json.dumps(v.__dict__) + "\n" for v in vs))
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1))
@@ -131,6 +131,16 @@ def main() -> int:
     elif a.calibrate:
         calibrate(a.record, rec, vs, judge, {"seed": seed, "tier": a.tier})
     return 1 if fails else 0
+
+
+def drift_summary(a, vs: list[gate.Verdict], noise, done: list[str], judge: gate.Judge) -> dict:
+    """The drift verdict: a FAIL after any phase stands, though the mean may
+    settle back under the limit by the end."""
+    if a.calibrate:
+        return {"failed": None, "verdict": None}
+    failed = next((v for v in vs if v.phase == "drift"), None)
+    end = gate.drift_verdict(gate.moments(vs), noise, done, judge.budget, a.sigmas)
+    return {"failed": failed is not None or not end[0], "verdict": failed.key + ": " + failed.detail if failed else end[1], "at_end": end[1]}
 
 
 def settle(judge: gate.Judge, phase: str, log) -> None:
