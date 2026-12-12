@@ -309,6 +309,23 @@ struct Seq {
     wide: bool,
 }
 
+/// Why `scores` cannot be what a greedy draw of `toks` read: a drawn
+/// token that is not its row's best means the scores came from another
+/// buffer than the draw's (the protocol found it by shape).
+fn misread(sampling: &Sampling, toks: &[u32], scores: &[Option<Score>]) -> Option<String> {
+    if *sampling != Sampling::GREEDY {
+        return None;
+    }
+    let best = |s: &Score| s.rank == 1 || s.top.first().is_some_and(|t| t.1 == s.logprob);
+    toks.iter().zip(scores).find_map(|(t, s)| match s {
+        Some(s) if !best(s) => Some(format!(
+            "greedy token {t} ranks {} in the logits it was scored with: they are not the ones it was drawn from; logprobs refused",
+            s.rank
+        )),
+        _ => None,
+    })
+}
+
 impl Seq {
     /// `fed` went through a program and is in the state now.
     fn advance(&mut self, fed: impl IntoIterator<Item = u32>) {
@@ -326,6 +343,11 @@ impl Seq {
     /// tokens were emitted and whether the sequence finished.
     /// `scores` is parallel to `toks` when the request asked for them.
     fn emit(&mut self, toks: &[u32], scores: Vec<Option<Score>>, ledger: &mut RequestLedger) -> (u64, bool) {
+        if let Some(bad) = misread(&self.sampling, toks, &scores) {
+            warn!(request = %self.id, "{bad}");
+            ledger.fail(self.id, bad);
+            return (0, true);
+        }
         let (taken, end) = cut(toks, self.generated, self.max_tokens, self.min_tokens, &self.stop);
         let emitted = taken - matches!(end, Some(End::Stop(_))) as usize;
         self.generated += taken;
@@ -1297,6 +1319,19 @@ mod tests {
     use super::*;
     use kern_manifest::types::Manifest;
     use kern_manifest::verify;
+
+    #[test]
+    fn a_greedy_token_scored_below_its_rows_best_refuses_the_scores() {
+        let score = |rank, logprob, top: &[(u32, f32)]| Some(Score { logprob, rank, top: top.to_vec() });
+        let greedy = Sampling::GREEDY;
+        assert_eq!(misread(&greedy, &[5], &[score(1, -0.1, &[(5, -0.1)])]), None);
+        assert_eq!(misread(&greedy, &[5], &[score(2, -0.7, &[(9, -0.7), (5, -0.7)])]), None);
+        assert!(misread(&greedy, &[5, 6], &[score(1, -0.1, &[]), score(3, -2.0, &[(1, -0.2)])])
+            .is_some_and(|m| m.contains("token 6 ranks 3")));
+        let sampled = Sampling { temperature: 1.0, ..Sampling::GREEDY };
+        assert_eq!(misread(&sampled, &[5], &[score(3, -2.0, &[(1, -0.2)])]), None);
+        assert_eq!(misread(&greedy, &[5], &[None]), None);
+    }
 
     #[test]
     fn a_sequence_takes_tokens_through_its_stop_or_its_length() {
