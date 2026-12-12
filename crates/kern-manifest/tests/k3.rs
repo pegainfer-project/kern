@@ -4,8 +4,8 @@
 //! the last one tokens; both are one chunk of one sequence, as long as fed,
 //! sized by the context it attends.
 
-use kern_manifest::protocol::{Axis, Bound, Forward, LineTable, PageTable, Rows};
-use kern_manifest::types::Fill;
+use kern_manifest::protocol::{Axis, Bound, Forward, LineTable, Logits, PageTable, Rows};
+use kern_manifest::types::{DType, Fill};
 use kern_manifest::{Protocol, Verified};
 
 fn stage(json: &str) -> Verified {
@@ -52,7 +52,10 @@ fn first_stage_feeds_a_chunk_and_hands_back_no_token() {
 fn last_stage_takes_hidden_states_and_hands_back_a_token() {
     let m = stage(include_str!("fixtures/k3/tail.json"));
     let p = Protocol::check(&m).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(p.forwards, chunk(p.fills.iter().position(|f| f.name == "next_token")));
+    // Its manifest names no vocabulary table: the logits are found by shape.
+    let logits = Some(Logits { buf: "logits".into(), dtype: DType::F32, vocab: 163840 });
+    let emits = p.fills.iter().position(|f| f.name == "next_token");
+    assert_eq!(p.forwards, [Forward { logits, ..chunk(emits).remove(0) }]);
     assert_eq!(
         fills(&p),
         [

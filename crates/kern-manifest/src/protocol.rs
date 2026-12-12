@@ -234,7 +234,12 @@ pub struct Forward {
 /// The scores a forward draws its tokens from: a `[sequences, vocab]`
 /// buffer the call writing the `tokens` output reads, row `r` sequence
 /// `r`'s, still whole once the program is done (nothing after the draw
-/// writes it). `vocab` is the rows of the table the tokens index.
+/// writes it). `vocab` is the rows of the table the tokens index; a
+/// manifest that names no table has it found by shape: the one such float
+/// input of the draw whose rows hold every token the domain's constant
+/// `max` allows (no `max`, no guess).
+/// Nothing proves a guess right, so a server checks it on every greedy
+/// draw it scores (the drawn token must be its row's best).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logits {
     pub buf: String,
@@ -251,9 +256,18 @@ impl Logits {
 /// `p`'s logits when it draws one token per sequence from them: see [`Logits`].
 fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logits> {
     let buf = |n: &str| m.buffers.get(n);
-    let vocab = match buf(buf(tokens)?.domain.as_ref()?.index_into.as_deref()?)?.shape.first()? {
-        Dim::Const(v) => *v,
-        Dim::Var(_) => return None,
+    let domain = buf(tokens)?.domain.as_ref();
+    let table = domain.and_then(|d| d.index_into.as_deref());
+    let declared = match table {
+        Some(t) => match buf(t)?.shape.first()? {
+            Dim::Const(v) => Some(*v),
+            Dim::Var(_) => return None,
+        },
+        None => None,
+    };
+    let past = match domain.and_then(|d| d.max.as_ref()) {
+        Some(crate::types::Bound::Int(v)) => u64::try_from(*v).ok(),
+        _ => None,
     };
     fn dirs<'a>(m: &'a Manifest, c: &'a Call) -> Vec<(&'a str, u64, Option<Dir>)> {
         let op = m.ops.get(&c.op);
@@ -271,12 +285,25 @@ fn logits_of(m: &Manifest, p: &Program, tokens: &str, width: u64) -> Option<Logi
     let writes =
         |c: &Call, b: &str| dirs(m, c).iter().any(|(n, _, d)| *n == b && matches!(d, Some(Dir::Out | Dir::InOut)));
     let at = p.calls.iter().rposition(|c| writes(c, tokens))?;
-    let (name, dtype) = dirs(m, &p.calls[at]).into_iter().find_map(|(n, offset, d)| {
-        let b = buf(n)?;
-        let scores = matches!(b.dtype, DType::Bf16 | DType::F16 | DType::F32);
-        let whole = offset == 0 && d == Some(Dir::In) && b.shape.len() == 2 && b.shape[1] == Dim::Const(vocab);
-        (scores && whole).then_some((n, b.dtype))
-    })?;
+    let rows: Vec<(&str, DType, u64)> = dirs(m, &p.calls[at])
+        .into_iter()
+        .filter_map(|(n, offset, d)| {
+            let b = buf(n)?;
+            let scores = matches!(b.dtype, DType::Bf16 | DType::F16 | DType::F32);
+            let whole = offset == 0 && d == Some(Dir::In) && b.shape.len() == 2;
+            match b.shape.get(1) {
+                Some(Dim::Const(v)) if scores && whole => Some((n, b.dtype, *v)),
+                _ => None,
+            }
+        })
+        .collect();
+    let (name, dtype, vocab) = match declared {
+        Some(v) => rows.into_iter().find(|r| r.2 == v)?,
+        None => match rows.into_iter().filter(|r| past.is_some_and(|p| r.2 > p)).collect::<Vec<_>>()[..] {
+            [r] => r,
+            _ => return None,
+        },
+    };
     let untouched = p.calls[at + 1..].iter().all(|c| !writes(c, name));
     (width == 1 && untouched).then(|| Logits { buf: name.to_string(), dtype, vocab })
 }

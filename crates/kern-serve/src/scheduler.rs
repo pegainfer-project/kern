@@ -172,11 +172,17 @@ struct Plan {
 
 /// Whether driving `p` at `rows` per sequence (its widest when not asked),
 /// widened or not, scores what it draws: one token per sequence, from
-/// logits every forward that emits can read back.
+/// logits each forward [`Plan::check`] picks for it can read back (the
+/// one-row step and the chunk; a speculative round it never drives does
+/// not count).
 pub fn scores(p: &Protocol, rows: Option<u64>, widen: bool) -> bool {
     rows.or(p.row_shapes().last().copied()) == Some(1)
         && !widen
-        && p.forwards.iter().filter(|f| f.emits.is_some()).all(|f| f.logits.is_some())
+        && [p.forward(1, Rows::Const(1)), p.chunk()]
+            .into_iter()
+            .flatten()
+            .filter(|f| f.emits.is_some())
+            .all(|f| f.logits.is_some())
 }
 
 impl Plan {
@@ -309,6 +315,24 @@ struct Seq {
     wide: bool,
 }
 
+/// Why `scores` cannot be what a greedy draw of `toks` read: a drawn
+/// token that is not its row's best means the scores came from another
+/// buffer than the draw's (the protocol found it by shape). It proves the
+/// argmax only: a monotone transform the draw fuses (a softcap, a
+/// temperature) leaves the order, and the check, as they were.
+fn misread(sampling: &Sampling, toks: &[u32], scores: &[Option<Score>]) -> Option<String> {
+    if *sampling != Sampling::GREEDY {
+        return None;
+    }
+    toks.iter().zip(scores).find_map(|(t, s)| match s {
+        Some(s) if !s.best => Some(format!(
+            "greedy token {t} ranks {} in the logits it was scored with: they are not the ones it was drawn from; logprobs refused",
+            s.rank
+        )),
+        _ => None,
+    })
+}
+
 impl Seq {
     /// `fed` went through a program and is in the state now.
     fn advance(&mut self, fed: impl IntoIterator<Item = u32>) {
@@ -325,7 +349,30 @@ impl Seq {
     /// otherwise the last token is the next step's input. Returns how many
     /// tokens were emitted and whether the sequence finished.
     /// `scores` is parallel to `toks` when the request asked for them.
-    fn emit(&mut self, toks: &[u32], scores: Vec<Option<Score>>, ledger: &mut RequestLedger) -> (u64, bool) {
+    /// `scoring` is whether the server still serves scores: a misread
+    /// turns it off for good, and fails every request that asked for them.
+    fn emit(
+        &mut self,
+        toks: &[u32],
+        scores: Vec<Option<Score>>,
+        scoring: &mut bool,
+        ledger: &mut RequestLedger,
+    ) -> (u64, bool) {
+        let refused = match misread(&self.sampling, toks, &scores) {
+            Some(bad) => {
+                *scoring = false;
+                Some(bad)
+            }
+            None if !*scoring && scores.iter().any(Option::is_some) => Some(
+                "logprobs refused: a greedy draw showed the scores are not the logits tokens are drawn from".into(),
+            ),
+            None => None,
+        };
+        if let Some(bad) = refused {
+            warn!(request = %self.id, "{bad}");
+            ledger.fail(self.id, bad);
+            return (0, true);
+        }
         let (taken, end) = cut(toks, self.generated, self.max_tokens, self.min_tokens, &self.stop);
         let emitted = taken - matches!(end, Some(End::Stop(_))) as usize;
         self.generated += taken;
@@ -962,7 +1009,7 @@ impl<E: Run> KernScheduler<E> {
         };
         self.checkpoint(&mut seq)?;
         if let (Some(tok), score) = first {
-            let (emitted, done) = seq.emit(&[tok], vec![score], ledger);
+            let (emitted, done) = seq.emit(&[tok], vec![score], &mut self.scores, ledger);
             self.stats.tokens += emitted;
             if done {
                 self.finish(seq);
@@ -1186,7 +1233,7 @@ impl<E: Run> KernScheduler<E> {
             // every accepted one after it.
             let taken = toks.len().max(1);
             s.advance(std::iter::once(s.next).chain(toks[..taken - 1].iter().copied()));
-            let (n, done) = s.emit(&toks, vec![scores[i].take()], ledger);
+            let (n, done) = s.emit(&toks, vec![scores[i].take()], &mut self.scores, ledger);
             self.stats.tokens += n;
             if done {
                 self.finish(s);
@@ -1299,6 +1346,20 @@ mod tests {
     use kern_manifest::verify;
 
     #[test]
+    fn a_greedy_token_scored_below_its_rows_best_refuses_the_scores() {
+        let scored = |logits: &[f32], token: u32, k: usize| Some(crate::logprobs::score(logits, token, k));
+        let greedy = Sampling::GREEDY;
+        assert_eq!(misread(&greedy, &[0], &[scored(&[2.0, 1.0], 0, 1)]), None);
+        // Tied for the best, with no alternatives asked for: still the argmax.
+        assert_eq!(misread(&greedy, &[0], &[scored(&[1.0, 1.0, 0.0], 0, 0)]), None);
+        assert!(misread(&greedy, &[0, 2], &[scored(&[2.0, 1.0], 0, 0), scored(&[3.0, 1.0, 0.0], 2, 0)])
+            .is_some_and(|m| m.contains("token 2 ranks 3")));
+        let sampled = Sampling { temperature: 1.0, ..Sampling::GREEDY };
+        assert_eq!(misread(&sampled, &[2], &[scored(&[3.0, 1.0, 0.0], 2, 0)]), None);
+        assert_eq!(misread(&greedy, &[5], &[None]), None);
+    }
+
+    #[test]
     fn a_sequence_takes_tokens_through_its_stop_or_its_length() {
         use infront_engine::EosPolicy;
         let stop = StopPolicy::new(EosPolicy::Token(9), vec![7]);
@@ -1367,6 +1428,29 @@ mod tests {
         let Err(e) = check(m, page, rows, 4) else { panic!("accepted, expected `{what}`") };
         let e = format!("{e:#}");
         assert!(e.contains(what), "{e}");
+    }
+
+    #[test]
+    fn a_round_never_driven_at_one_row_leaves_the_one_row_plan_scored() {
+        let mut v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&speculative()).unwrap()).unwrap();
+        v["buffers"]["embed"] = serde_json::json!({"kind": "input", "dtype": "bf16", "shape": [32, 8]});
+        v["buffers"]["logits"] = serde_json::json!({"kind": "workspace", "dtype": "bf16", "shape": ["seqs", 32]});
+        v["buffers"]["next_token"]["domain"] = serde_json::json!({"index_into": "embed"});
+        v["ops"]["lm"] = serde_json::json!({"params": ["in buffer<bf16>", "out buffer<bf16>"], "impl": {"launches": [{"entry": "extern:x"}]}});
+        v["ops"]["draw"] = serde_json::json!({"params": ["in buffer<bf16>", "out buffer<i64>"], "impl": {"launches": [{"entry": "extern:x"}]}});
+        let calls = v["programs"]["decode"]["calls"].as_array_mut().unwrap();
+        calls.push(serde_json::json!({"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}));
+        calls.push(serde_json::json!({"op": "draw", "args": [{"buf": "logits"}, {"buf": "next_token"}]}));
+        let p = Protocol::check(&verify(Manifest::from_json(&v.to_string()).unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            (
+                scores(&p, Some(1), false),
+                scores(&p, Some(4), false),
+                scores(&p, None, false),
+                scores(&p, Some(1), true)
+            ),
+            (true, false, false, false)
+        );
     }
 
     #[test]
