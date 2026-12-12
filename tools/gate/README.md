@@ -51,6 +51,7 @@ Only the first differing position counts. Everything after it in that answer is 
 
 The bound is `tie + (1 + budget) × slack`:
 - `tie` is 1.5 × the widest near-tie gap the trusted build's own replays showed during calibration. The recording holds log-softmax values, not raw logits, so a "4 bf16 ULPs" rule cannot be applied directly. `tie` moves with calibration (0.375 after one calibration of the same build, 0.28 after another), and `summary.json` records the value a check used. Treat a catch that hinges on a gap between such values as calibration-dependent.
+- Each verdict in `verdicts.jsonl` records `batch`, how many requests were sent with it, and `own`, the candidate's own logprobs of the recorded token and of the token it picked at the first position they part (when it scores).
 - `slack` is kept per (entry, position): how much of the recorded token's lead over the runner-up the replays took away, measured with the replay's own top 20. Some positions lead by 0.9 nats when served alone, yet the trusted build itself is down to a step or two in a large batch; judging those positions by the gap served alone gives false failures. Calibration runs the ladder over every pool prompt so all of them get measured. A position never measured has slack 0.
 
 ### The same token

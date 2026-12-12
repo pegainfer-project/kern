@@ -217,6 +217,8 @@ class Verdict:
     scored: bool = False
     drift: list[float] = field(default_factory=list)
     gap: float | None = None
+    batch: int = 1
+    own: list[float | None] | None = None
 
 
 def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float]) -> tuple[str, str, list[float], float | None]:
@@ -243,6 +245,13 @@ def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float])
         return "FAIL", f"token {k}: {a} vs {b}, not among the recording's best {len(row)}", drift, None
     gap = lps[k] - row[a]
     return ("near_tie" if gap <= bound(k) else "FAIL"), f"token {k}: {a} vs {b}, {gap:.4f} nats below (tie {bound(k):.4f})", drift, gap
+
+
+def own(want_ids: list[int], got: Answer, n: int) -> list[float | None] | None:
+    """At the first position `got` picks another token: its own logprobs of
+    the recorded token and of the one it picked (None where not in its top)."""
+    k = next((i for i, (x, y) in enumerate(zip(got.ids or [], want_ids[:n])) if x != y), None)
+    return None if k is None or k >= len(got.top) else [got.top[k].get(want_ids[k]), got.top[k].get(got.ids[k])]
 
 
 def lead(lp: float, row: dict, tok) -> float:
@@ -290,7 +299,7 @@ class Judge:
             print(f"  FAIL t={v.t}s {phase} {key}: {detail}", flush=True)
             self.failed.set()
 
-    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool) -> None:
+    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool, batch: int = 1) -> None:
         """`alone`: served by itself, cold, as the recording was; an ask that
         continues a recorded answer is prefilled where the recording decoded,
         and is judged as one under load. A position the trusted endpoint's
@@ -318,7 +327,7 @@ class Judge:
                 self.wanders[a.entry.key, a.j] = max(self.wanders.get((a.entry.key, a.j), 0.0), mean)
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
-        self.record(phase, a.key, verdict, detail, alone=alone, scored=got.scored, drift=drift, gap=gap)
+        self.record(phase, a.key, verdict, detail, alone=alone, scored=got.scored, drift=drift, gap=gap, batch=batch, own=own(a.want()[0], got, n))
 
 
 # ---------------------------------------------------------------- drift
@@ -429,7 +438,7 @@ class Gate:
         with ThreadPoolExecutor(len(asks)) as ex:
             gots = list(ex.map(lambda i: self.client.complete(prompts[i], take[i], wait), range(len(asks))))
         for a, g, t in zip(asks, gots, take):
-            self.judge.compare(phase, a, g, t, alone and len(asks) == 1)
+            self.judge.compare(phase, a, g, t, alone and len(asks) == 1, len(asks))
 
     def solo(self, phase: str, a: Ask, n: int | None = None, cold: bool = True) -> None:
         self.send(phase, [a], n, alone=cold)
