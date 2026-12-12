@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -203,6 +203,11 @@ def turn2(e: Entry, rng: random.Random, corpus_len: int) -> Entry:
 
 @dataclass
 class Verdict:
+    """`source`: an `answer` (`ids` as served, none on an error), the
+    `drift` over the phases so far, or a length the recording lacks
+    (`missing`); `step`: the plan step it came from; `diverge`: where the
+    answer first left the recording and the token it took there (none past
+    its end)."""
     t: float
     phase: str
     key: str
@@ -212,6 +217,11 @@ class Verdict:
     scored: bool = False
     drift: list[float] = field(default_factory=list)
     gap: float | None = None
+    source: str = "answer"
+    step: int | None = None
+    n: int | None = None
+    ids: list[int] | None = None
+    diverge: list | None = None
 
 
 def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float]) -> tuple[str, str, list[float], float | None]:
@@ -238,6 +248,15 @@ def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float])
         return "FAIL", f"token {k}: {a} vs {b}, not among the recording's best {len(row)}", drift, None
     gap = lps[k] - row[a]
     return ("near_tie" if gap <= bound(k) else "FAIL"), f"token {k}: {a} vs {b}, {gap:.4f} nats below (tie {bound(k):.4f})", drift, gap
+
+
+def divergence(want: list[int], ids: list[int] | None) -> list | None:
+    if ids is None:
+        return None
+    k = next((i for i, (x, y) in enumerate(zip(ids, want)) if x != y), None)
+    if k is not None:
+        return [k, ids[k]]
+    return None if len(ids) == len(want) else [min(len(ids), len(want)), None]
 
 
 def lead(lp: float, row: dict, tok) -> float:
@@ -277,15 +296,25 @@ class Judge:
     failed: threading.Event = field(default_factory=threading.Event)
     hung: threading.Event = field(default_factory=threading.Event)
 
+    def now(self) -> float:
+        return round(time.monotonic() - self.t0, 2)
+
     def record(self, phase: str, key: str, verdict: str, detail: str = "", **kw) -> None:
-        v = Verdict(round(time.monotonic() - self.t0, 2), phase, key, verdict, detail, **kw)
+        v = Verdict(self.now(), phase, key, verdict, detail, **kw)
         with self.lock:
             self.verdicts.append(v)
         if verdict == "FAIL":
             print(f"  FAIL t={v.t}s {phase} {key}: {detail}", flush=True)
             self.failed.set()
 
-    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool) -> None:
+    def fail(self, v: Verdict, detail: str) -> None:
+        """`v`, judged again: a FAIL now."""
+        with self.lock:
+            self.verdicts[self.verdicts.index(v)] = replace(v, t=self.now(), verdict="FAIL", detail=detail)
+        print(f"  FAIL t={self.now()}s {v.phase} {v.key}: {detail}", flush=True)
+        self.failed.set()
+
+    def compare(self, phase: str, a: Ask, got: Answer, n: int, alone: bool, step: int | None = None) -> None:
         """`alone`: served by itself, cold, as the recording was; an ask that
         continues a recorded answer is prefilled where the recording decoded,
         and is judged as one under load. A position the trusted endpoint's
@@ -313,7 +342,8 @@ class Judge:
                 self.wanders[a.entry.key, a.j] = max(self.wanders.get((a.entry.key, a.j), 0.0), mean)
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
-        self.record(phase, a.key, verdict, detail, alone=alone, scored=bool(got.lps), drift=drift, gap=gap)
+        self.record(phase, a.key, verdict, detail, alone=alone, scored=bool(got.lps), drift=drift, gap=gap, step=step, n=n, ids=got.ids,
+                    diverge=divergence(a.want()[0][:n], got.ids))
 
 
 # ---------------------------------------------------------------- drift
@@ -404,114 +434,148 @@ class Shape:
         return {n for b in (2, 3) for k in range(20) if (n := b << k >> 1) <= self.max_seqs} | {self.max_seqs}
 
 
-@dataclass
-class Gate:
-    client: Client
-    rec: Recording
-    judge: Judge
-    rng: random.Random
-    shape: Shape
-    after_phase: object = None
-    whole_pool: bool = False
+PHASES = ("solo", "ladder", "churn", "prefix", "lengths", "alone", "long", "long_mixed", "longest")
+TIERS = {"fast": PHASES[:6], "full": PHASES}
 
-    def send(self, phase: str, asks: list[Ask], n: int | None = None, alone: bool = False) -> None:
-        """`asks` all at once, each answer judged on its first `n` tokens."""
-        if self.judge.hung.is_set() or (self.judge.fail_fast and self.judge.failed.is_set()):
-            return
-        prompts = [self.rec.prompt(a) for a in asks]
-        take = [min(n or len(a.want()[0]), len(a.want()[0])) for a in asks]
-        wait = 60 + len(prompts) + sum(map(len, prompts)) / 1000
-        with ThreadPoolExecutor(len(asks)) as ex:
-            gots = list(ex.map(lambda i: self.client.complete(prompts[i], take[i], wait), range(len(asks))))
-        for a, g, t in zip(asks, gots, take):
-            self.judge.compare(phase, a, g, t, alone and len(asks) == 1)
 
-    def solo(self, phase: str, a: Ask, n: int | None = None, cold: bool = True) -> None:
-        self.send(phase, [a], n, alone=cold)
+@dataclass(frozen=True)
+class Step:
+    """One request batch of a plan: `asks` (entry key, `j`) sent at once,
+    each judged on its first `n` tokens; `alone`: a single ask served by
+    itself, cold; `beside`: a batch sent while this one runs; `missing`: a
+    length the recording lacks (a FAIL)."""
+    phase: str
+    asks: tuple[tuple[str, int], ...] = ()
+    n: int | None = None
+    alone: bool = False
+    beside: "Step | None" = None
+    missing: str | None = None
 
-    def lengths(self, phase: str, ns, cold: bool = True) -> None:
-        """Each length's prompt by itself; `cold`: and nothing else running."""
-        for n in ns:
-            a = self.rec.length(n)
-            if a is None:
-                self.judge.record(phase, f"len/{n}", "FAIL", f"the recording answers no prompt of {n} tokens: record it (record.py --extend --lengths {n})")
-            else:
-                self.solo(phase, a, cold=cold)
+    def json(self) -> dict:
+        d = {"phase": self.phase, "asks": [list(a) for a in self.asks], "n": self.n, "alone": self.alone}
+        return {**d, **({"beside": self.beside.json()} if self.beside else {}), **({"missing": self.missing} if self.missing else {})}
+
+    @staticmethod
+    def of(d: dict) -> "Step":
+        return Step(d["phase"], tuple((k, j) for k, j in d.get("asks", [])), d.get("n"), d.get("alone", False),
+                    Step.of(d["beside"]) if d.get("beside") else None, d.get("missing"))
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Every request a check sends, in order, grouped by phase: a check of
+    a plan sends the same requests whatever manifest is served."""
+    tier: str
+    seed: int
+    steps: tuple[Step, ...]
+    skipped: tuple[Step, ...] = ()
+
+    def json(self) -> dict:
+        return {"version": VERSION, "tier": self.tier, "seed": self.seed, "sha256": self.sha256,
+                "steps": [s.json() for s in self.steps], "skipped": [s.json() for s in self.skipped]}
+
+    @property
+    def sha256(self) -> str:
+        import hashlib
+        return hashlib.sha256(json.dumps([s.json() for s in self.steps], sort_keys=True).encode()).hexdigest()
+
+    @staticmethod
+    def of(d: dict) -> "Plan":
+        return Plan(d["tier"], d["seed"], tuple(map(Step.of, d["steps"])), tuple(map(Step.of, d.get("skipped", []))))
+
+    def retain(self, steps, rec: Recording) -> "Plan":
+        """`steps` added to their own phases, each once: a request that
+        failed once is sent again whatever later manifests name. A step of a
+        phase this tier does not run is `skipped`, reported, not sent."""
+        known = lambda st: st if all(k in rec.entries for k, _ in st.asks) else Step(st.phase, missing=next(k for k, _ in st.asks if k not in rec.entries))
+        fresh = [known(st) for st in dict.fromkeys(steps) if st not in self.steps]
+        run = [st for st in fresh if st.phase in TIERS[self.tier]]
+        order = sorted([*self.steps, *run], key=lambda st: PHASES.index(st.phase))
+        return replace(self, steps=tuple(order), skipped=tuple(dict.fromkeys([*self.skipped, *(st for st in fresh if st not in run)])))
 
 
 def edges(values, lo: int, hi: int) -> list[int]:
     return sorted({v + d for v in values for d in (-1, 0, 1) if lo <= v + d <= hi})
 
 
-def run_phases(g: Gate, tier: str, log) -> dict:
-    s, rec, rng = g.shape, g.rec, g.rng
-    marks = {}
+def build(rec: Recording, s: Shape, tier: str, seed: int, whole_pool: bool = False) -> Plan:
+    """The plan for `s`: the states bugs live in, and the integers its manifests name (README.md)."""
+    rng = random.Random(seed)
 
-    def mark(name):
-        marks[name] = round(time.monotonic() - g.judge.t0, 2)
-        log(f"[{marks[name]:7.1f}s] {name} done")
-        if g.after_phase:
-            g.after_phase(name)
+    def length(phase: str, n: int, alone: bool = True) -> Step:
+        a = rec.length(n)
+        return Step(phase, missing=f"len/{n}") if a is None else Step(phase, ((a.entry.key, a.j),), alone=alone)
 
     pools = rec.of("pool")
-    pool = [Ask(e) for e in rng.sample(pools, len(pools) if g.whole_pool else 24)]
+    pool = [(e.key, 0) for e in rng.sample(pools, len(pools) if whole_pool else 24)]
+    batch = lambda n: tuple(pool[i % len(pool)] for i in range(n))
     longest = max(int(e.key.split("/")[1]) for e in rec.of("len"))
-
-    # 1. short prompts served alone, at the dictionary's small values
-    near = edges(s.dictionary, 1, 300)
-    g.lengths("solo", sorted(set(near) | {1, 2}))
-    for a in pool[:6]:
-        g.solo("solo", a, 16)
-    mark("solo")
-
-    # 2. the batch ladder: every bucket edge and the row after it
+    churn = [(e.key, 0) for e in rng.sample(rec.of("churn"), min(2 * s.slots, len(rec.of("churn"))))]
     sizes = set(s.buckets) | ({v for v in s.dictionary if v <= s.max_seqs} if tier == "full" else set())
-    for n in sorted({n for v in sizes for n in (v, v + 1) if 2 <= n <= s.max_seqs}):
-        g.send("ladder", [pool[i % len(pool)] for i in range(n)], 16)
-    mark("ladder")
-
-    # 3. churn: every state slot taken and recycled, then the pool again and one-token prompts
-    churn = [Ask(e) for e in rng.sample(rec.of("churn"), min(2 * s.slots, len(rec.of("churn"))))]
-    for i in range(0, len(churn), s.max_seqs):
-        g.send("churn", churn[i:i + s.max_seqs], 2)
-    g.send("churn", pool, 16)
-    g.lengths("churn", (1, 2, 3))
-    mark("churn")
-
-    # 4. prefix resume: a repeated prompt and a second turn, chunked unlike the recording's cold prefill
-    for a in pool[:6]:
-        g.solo("prefix", a, 16, cold=False)
-        t = rec.entries.get(a.entry.key.replace("pool/", "turn2/"))
-        if t:
-            g.solo("prefix", Ask(t), cold=False)
-    mark("prefix")
-
-    # 5. lengths within a chunk at the dictionary's values
-    mids = edges(s.dictionary | {s.chunk}, 301, s.chunk + 1)
-    g.lengths("lengths", mids)
-    mark("lengths")
-
-    # 6. pool prompts alone, their whole answers: the positions a numeric change is judged on
-    for e in rng.sample(pools, min(48, len(pools))):
-        g.solo("alone", Ask(e))
-    mark("alone")
-    marks["fast_end"] = marks["alone"]
+    turn = lambda k: k.replace("pool/", "turn2/")
+    alone = rng.sample(pools, min(48, len(pools)))
+    fast = [
+        *(length("solo", n) for n in sorted(set(edges(s.dictionary, 1, 300)) | {1, 2})),
+        *(Step("solo", (a,), 16, True) for a in pool[:6]),
+        *(Step("ladder", batch(n), 16) for n in sorted({n for v in sizes for n in (v, v + 1) if 2 <= n <= s.max_seqs})),
+        *(Step("churn", tuple(churn[i:i + s.max_seqs]), 2) for i in range(0, len(churn), s.max_seqs)),
+        Step("churn", tuple(pool), 16),
+        *(length("churn", n) for n in (1, 2, 3)),
+        *(st for a in pool[:6] for st in [Step("prefix", (a,), 16)] + ([Step("prefix", ((turn(a[0]), 0),))] if turn(a[0]) in rec.entries else [])),
+        *(length("lengths", n) for n in edges(s.dictionary | {s.chunk}, 301, s.chunk + 1)),
+        *(Step("alone", ((e.key, 0),), None, True) for e in alone),
+    ]
     if tier == "fast":
+        return Plan(tier, seed, tuple(fast))
+    far = edges(s.dictionary, s.chunk + 2, min(longest, 65536))
+    full = [
+        *(length("long", n) for n in sorted({s.chunk + 1, 2 * s.chunk + 1, 32769} | set(rng.sample(far, min(4, len(far)))))),
+        replace(length("long_mixed", 2 * s.chunk + 1, alone=False), beside=Step("long_mixed", batch(16), 64)),
+        length("longest", longest),
+    ]
+    return Plan(tier, seed, tuple(fast + full))
+
+
+@dataclass
+class Gate:
+    client: Client
+    rec: Recording
+    judge: Judge
+    after_phase: Callable[[str], None] | None = None
+
+    def run(self, i: int, st: Step) -> None:
+        """Step `i` of the plan: sent at once (with whatever runs beside it), each answer judged."""
+        j = self.judge
+        if j.hung.is_set() or (j.fail_fast and j.failed.is_set()):
+            return
+        if st.missing:
+            j.record(st.phase, st.missing, "FAIL", f"the recording answers no prompt of {st.missing}: record it (record.py --extend --lengths N)",
+                     source="missing", step=i)
+            return
+        side = threading.Thread(target=self.run, args=(i, st.beside)) if st.beside else None
+        if side:
+            side.start()
+        asks = [Ask(self.rec.entries[k], jj) for k, jj in st.asks]
+        prompts = [self.rec.prompt(a) for a in asks]
+        take = [min(st.n or len(a.want()[0]), len(a.want()[0])) for a in asks]
+        wait = 60 + len(prompts) + sum(map(len, prompts)) / 1000
+        with ThreadPoolExecutor(len(asks)) as ex:
+            gots = list(ex.map(lambda x: self.client.complete(prompts[x], take[x], wait), range(len(asks))))
+        for a, got, t in zip(asks, gots, take):
+            j.compare(st.phase, a, got, t, st.alone and len(asks) == 1, step=i)
+        if side:
+            side.join()
+
+    def execute(self, plan: Plan, log) -> dict:
+        """Every step in order; at the end of each phase, its mark and `after_phase`."""
+        marks = {}
+        for i, st in enumerate(plan.steps):
+            self.run(i, st)
+            if i + 1 == len(plan.steps) or plan.steps[i + 1].phase != st.phase:
+                marks[st.phase] = self.judge.now()
+                log(f"[{marks[st.phase]:7.1f}s] {st.phase} done")
+                if self.after_phase:
+                    self.after_phase(st.phase)
+        if "alone" in marks:
+            marks["fast_end"] = marks["alone"]
         return marks
-
-    # 7. past a chunk: its boundaries and the dictionary's values
-    far = [v for v in edges(s.dictionary, s.chunk + 2, min(longest, 65536))]
-    g.lengths("long", sorted({s.chunk + 1, 2 * s.chunk + 1, 32769} | set(rng.sample(far, min(4, len(far))))))
-    mark("long")
-
-    # 8. a long prompt beside a decoding batch
-    side = threading.Thread(target=lambda: g.send("long_mixed", [pool[i % len(pool)] for i in range(16)], 64))
-    side.start()
-    g.lengths("long_mixed", [2 * s.chunk + 1], cold=False)
-    side.join()
-    mark("long_mixed")
-
-    # 9. the longest recorded context
-    g.lengths("longest", [longest])
-    mark("longest")
-    return marks

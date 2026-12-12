@@ -15,6 +15,8 @@ python3 tools/gate/check.py --url http://127.0.0.1:8001 --record ref.json.gz --o
     --max-seqs 128 --slots 258 --manifest candidate.json [--exact | --changed] [--fail-fast]
 ```
 
+To judge what a PR changed, check the candidate on the baseline's plan and compare the two (see [PR checks](#pr-checks-a-baseline-a-plan-and-known-cases)).
+
 `--max-seqs` and `--slots` are the server's: the ladder climbs to the first, and churn sends twice the second. They have no defaults, because the wrong values for another model would quietly cover less.
 
 ## The states it drives
@@ -31,7 +33,9 @@ Requests run from cheap to expensive. `fast` stops after step 6; `full` runs all
 8. A 16K prompt beside 16 decoding requests.
 9. The longest recorded context.
 
-With `--manifest`, every integer in the candidate's constants, launch arguments, grids and pack fields becomes a length and a batch size to try; most historical bugs sat at a hard-coded number.
+With `--manifest` (repeatable), every integer in the manifests' constants, launch arguments, grids and pack fields becomes a length and a batch size to try; most historical bugs sat at a hard-coded number. With `--known`, so does every integer the model's known file holds, so a boundary stays covered after the manifests stop naming it.
+
+A check writes its whole request list to `plan.json` before it sends anything. Each request is a step: the asks sent together, the tokens judged, whether it is served alone. `--plan` replays a saved plan, so the same requests are sent whatever the candidate's manifest says; steps for integers that only the candidate names are added to their phases.
 
 The recording has to cover those lengths:
 - Each integer (±1) in the manifests given to `record.py --manifest` gets an entry of its own, prefilled cold and judged as an answer served alone.
@@ -39,6 +43,38 @@ The recording has to cover those lengths:
 - An entry starts every 16 tokens up to a chunk plus a page, so any length in that range has an answer. Past it, only lengths near multiples of 1024, powers of two and their 3/2 are recorded.
 
 A length the check needs but the recording lacks is a FAIL that names the fix (`record.py --extend --lengths N`). It is never skipped silently.
+
+## PR checks: a baseline, a plan and known cases
+
+A check against the recording says whether a build is right in absolute terms. To review a PR you also need what it changed relative to its parent. The baseline is a file: the check directory a run of the parent left (`plan.json`, `verdicts.jsonl` with every answer's token IDs, `summary.json`). Only the candidate is served.
+
+```
+# On the parent (e.g. master after a kernel change merged), once; run by hand, GPU replays are not in CI
+python3 tools/gate/check.py --url ... --record ref.json.gz --out base/ --tier fast --max-seqs 8 --slots 32 --rows 8 \
+    --known tools/gate/known/<model>.json --manifest parent.json
+# The PR: the same plan, plus what its manifest adds; --learn writes its integers into the known file (commit it)
+python3 tools/gate/check.py --url ... --record ref.json.gz --out pr/ --tier fast --max-seqs 8 --slots 32 --rows 8 \
+    --known tools/gate/known/<model>.json --learn --manifest candidate.json --plan base/plan.json
+python3 tools/gate/compare.py --base base/ --cand pr/ --known tools/gate/known/<model>.json [--retain] [--accept KEY ...] [--rev REV]
+```
+
+`compare.py` pairs each request by phase, key, tokens judged and occurrence, and relates it to the baseline:
+
+| Relation | Baseline | Candidate |
+|---|---|---|
+| `new` | passed, or did not serve it | FAIL |
+| `changed` | FAIL | FAIL with another answer (or no answer) |
+| `unchanged` | FAIL | FAIL with the same token IDs |
+| `resolved` | FAIL | passed |
+| `untested` | served it | did not, or the other way round (and passed) |
+
+These relations are the report, and none of them excuses a FAIL. Every FAIL of the candidate's blocks (exit 1), including an `unchanged` one, except a **known difference**: a case in the known file that someone accepted with `--accept KEY`. Accepting is a change to a committed file, so it gets reviewed like code. An accepted case matches by where the answer first leaves the recording and the token it takes there. A different tail after that point is reported, but does not block. The report lists every accepted case and how long it has been accepted. An accepted case that the candidate now passes also blocks until its acceptance is cleared (`--retain` clears it), so a later regression to the same wrong token is not let through.
+
+`tools/gate/known/<model>.json` holds:
+- `integers`: every integer any manifest of the model has named. It only grows, through `--learn`.
+- `cases`: requests kept in every plan, each with its prompt's hash, the step it was sent in, when it was added and, when accepted, the divergence and IDs. `--retain` adds every request the candidate failed. A case outside the tier being checked is listed as skipped in `summary.json`.
+
+`compare.py` refuses to compare (exit 2) when the two checks differ in recording, model, shape (`--max-seqs`, `--slots`, chunk, `--rows`) or tier, when the candidate was not checked on the baseline's plan, or when the candidate's known integers or cases lack any of the baseline's.
 
 ## How answers are judged
 
@@ -104,6 +140,8 @@ python3 tools/gate/score.py --kern-serve target/release/kern-serve --kernels <cu
 Unit tests: `cd tools/gate && python3 test_gate.py`.
 
 ## Not done yet
+
+- **A speculative candidate's flips are judged by token only.** Against a recording of ordinary decode, a speculative endpoint refuses logprobs, so a flip is measured with the recording's top 20 and drift is not judged. Whether a flip is a numeric difference or a verify bug can't be told this way. Accepted cases can only be retired once the speculative path is scored too (its verify rows compute the target's logits).
 
 - **`--changed` has no known passing case.** The limit for answers served alone is the load noise, which has nothing to do with where a legitimate numeric change lands. Setting it needs a real one as reference: a merged kernel optimization that changed numerics, run before and after.
 - **Noise is stored per phase, not per request.** A prompt repeats within a run, so positions are not independent and the standard error under load is optimistic. Paired by (phase, prompt), trusted-against-trusted across seeds stays within ±1.2 SE. The default budget of 1.0 leaves enough margin; store noise per entry before tightening it.
