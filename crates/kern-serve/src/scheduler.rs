@@ -172,11 +172,17 @@ struct Plan {
 
 /// Whether driving `p` at `rows` per sequence (its widest when not asked),
 /// widened or not, scores what it draws: one token per sequence, from
-/// logits every forward that emits can read back.
+/// logits each forward [`Plan::check`] picks for it can read back (the
+/// one-row step and the chunk; a speculative round it never drives does
+/// not count).
 pub fn scores(p: &Protocol, rows: Option<u64>, widen: bool) -> bool {
     rows.or(p.row_shapes().last().copied()) == Some(1)
         && !widen
-        && p.forwards.iter().filter(|f| f.emits.is_some()).all(|f| f.logits.is_some())
+        && [p.forward(1, Rows::Const(1)), p.chunk()]
+            .into_iter()
+            .flatten()
+            .filter(|f| f.emits.is_some())
+            .all(|f| f.logits.is_some())
 }
 
 impl Plan {
@@ -1422,6 +1428,29 @@ mod tests {
         let Err(e) = check(m, page, rows, 4) else { panic!("accepted, expected `{what}`") };
         let e = format!("{e:#}");
         assert!(e.contains(what), "{e}");
+    }
+
+    #[test]
+    fn a_round_never_driven_at_one_row_leaves_the_one_row_plan_scored() {
+        let mut v: serde_json::Value = serde_json::from_str(&serde_json::to_string(&speculative()).unwrap()).unwrap();
+        v["buffers"]["embed"] = serde_json::json!({"kind": "input", "dtype": "bf16", "shape": [32, 8]});
+        v["buffers"]["logits"] = serde_json::json!({"kind": "workspace", "dtype": "bf16", "shape": ["seqs", 32]});
+        v["buffers"]["next_token"]["domain"] = serde_json::json!({"index_into": "embed"});
+        v["ops"]["lm"] = serde_json::json!({"params": ["in buffer<bf16>", "out buffer<bf16>"], "impl": {"launches": [{"entry": "extern:x"}]}});
+        v["ops"]["draw"] = serde_json::json!({"params": ["in buffer<bf16>", "out buffer<i64>"], "impl": {"launches": [{"entry": "extern:x"}]}});
+        let calls = v["programs"]["decode"]["calls"].as_array_mut().unwrap();
+        calls.push(serde_json::json!({"op": "lm", "args": [{"buf": "embed"}, {"buf": "logits"}]}));
+        calls.push(serde_json::json!({"op": "draw", "args": [{"buf": "logits"}, {"buf": "next_token"}]}));
+        let p = Protocol::check(&verify(Manifest::from_json(&v.to_string()).unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            (
+                scores(&p, Some(1), false),
+                scores(&p, Some(4), false),
+                scores(&p, None, false),
+                scores(&p, Some(1), true)
+            ),
+            (true, false, false, false)
+        );
     }
 
     #[test]
