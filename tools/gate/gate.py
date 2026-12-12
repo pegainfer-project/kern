@@ -219,6 +219,7 @@ class Verdict:
     gap: float | None = None
     batch: int = 1
     own: list[float | None] | None = None
+    at: int | None = None
 
 
 def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float]) -> tuple[str, str, list[float], float | None]:
@@ -247,10 +248,15 @@ def judge(want: tuple, got: Answer, n: int, tie: float | Callable[[int], float])
     return ("near_tie" if gap <= bound(k) else "FAIL"), f"token {k}: {a} vs {b}, {gap:.4f} nats below (tie {bound(k):.4f})", drift, gap
 
 
+def parting(want_ids: list[int], got: Answer, n: int) -> int | None:
+    """The first position `got` picks another token than the recording."""
+    return next((i for i, (x, y) in enumerate(zip(got.ids or [], want_ids[:n])) if x != y), None)
+
+
 def own(want_ids: list[int], got: Answer, n: int) -> list[float | None] | None:
     """At the first position `got` picks another token: its own logprobs of
     the recorded token and of the one it picked (None where not in its top)."""
-    k = next((i for i, (x, y) in enumerate(zip(got.ids or [], want_ids[:n])) if x != y), None)
+    k = parting(want_ids, got, n)
     return None if k is None or k >= len(got.top) else [got.top[k].get(want_ids[k]), got.top[k].get(got.ids[k])]
 
 
@@ -327,7 +333,8 @@ class Judge:
                 self.wanders[a.entry.key, a.j] = max(self.wanders.get((a.entry.key, a.j), 0.0), mean)
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
-        self.record(phase, a.key, verdict, detail, alone=alone, scored=got.scored, drift=drift, gap=gap, batch=batch, own=own(a.want()[0], got, n))
+        self.record(phase, a.key, verdict, detail, alone=alone, scored=got.scored, drift=drift, gap=gap, batch=batch, own=own(a.want()[0], got, n),
+                    at=None if (k := parting(a.want()[0], got, n)) is None else a.j + k)
 
 
 # ---------------------------------------------------------------- drift

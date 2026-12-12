@@ -263,6 +263,14 @@ def test_a_verdict_keeps_its_batch_and_the_candidates_own_scores_where_it_parts(
     assert [(v.batch, v.own) for v in j.verdicts] == [(24, [-0.45, -0.4]), (24, None), (1, None)]
 
 
+def test_the_tie_bound_comes_from_requests_only_one_calibration_run_saw_flip():
+    import check
+    gaps = [[1, "pool/59", 13, 1.9], [2, "pool/59", 9, 1.3], [1, "pool/3", 4, 0.4], [2, "pool/8", 2, 0.2], [2, "pool/3", 5, 0.3]]
+    assert abs(check.tie_of(gaps, 2) - 0.3) < 1e-9
+    assert abs(check.tie_of(gaps[:1] + gaps[2:3], 1) - 2.85) < 1e-9
+    assert check.tie_of(gaps[:2], 2) == 0.1
+
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):

@@ -174,6 +174,18 @@ def settle(judge: gate.Judge, phase: str, log) -> None:
                      f"({off.verdict}, max drift {max(off.drift, default=0):.2e}): a numeric change in a state only some requests reach", alone=True)
 
 
+def tie_of(gaps: list[list], runs: int) -> float:
+    """Half again the widest near-tie of a request no other calibration run
+    saw flip: a request that flips in several runs (where, moves with the
+    prefix cache and the batch) is covered by its positions' slack, so the
+    global bound covers what coverage missed. One run: the widest of all."""
+    seen: dict[str, set] = {}
+    for r, key, _, _ in gaps:
+        seen.setdefault(key, set()).add(r)
+    alone = [g for r, key, _, g in gaps if runs < 2 or seen[key] == {r}]
+    return 1.5 * max(alone, default=0.0) or 0.1
+
+
 def calibrate(path: Path, rec: gate.Recording, vs: list[gate.Verdict], judge: gate.Judge, run: dict) -> None:
     """Add this run's drift by phase, its near-tie gaps, each position's
     slack and each ask's wander to the recording's noise; the near-tie
@@ -189,13 +201,14 @@ def calibrate(path: Path, rec: gate.Recording, vs: list[gate.Verdict], judge: ga
     drift = {k: gate.Moments(*m) for k, m in old["drift"].items()}
     for v in vs:
         drift[gate.cls(v)] = drift.get(gate.cls(v), gate.Moments()).add(v.drift)
-    gaps = old["gaps"] + [v.gap for v in vs if v.gap is not None]
+    runs = old["runs"] + 1
+    gaps = old["gaps"] + [[runs, v.key, v.at, v.gap] for v in vs if v.gap is not None]
     rec.header["noise"] = {"runs": old["runs"] + 1, "of": old.get("of", []) + [run], "drift": {k: [m.n, m.s, m.ss] for k, m in drift.items()},
-                           "gaps": gaps, "tie": 1.5 * max(gaps, default=0.0) or 0.1,
+                           "gaps": gaps, "tie": tie_of(gaps, runs),
                            "wander": max((m for e in rec.entries.values() for m in e.wander.values()), default=gate.REQUEST_FLOOR)}
     gate.save(path, rec)
     moved = sorted((m for e in rec.entries.values() for m in e.slack.values()), reverse=True)
-    print(f"calibrated {path}: {old['runs'] + 1} runs, {len(gaps)} near-ties, widest {max(gaps, default=0):.4f} nats, tie bound {rec.header['noise']['tie']:.4f}; "
+    print(f"calibrated {path}: {old['runs'] + 1} runs, {len(gaps)} near-ties, widest {max((g[3] for g in gaps), default=0):.4f} nats, tie bound {rec.header['noise']['tie']:.4f}; "
           f"{len(moved)} positions with slack, widest {moved[:5]}")
 
 
