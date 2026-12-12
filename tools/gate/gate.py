@@ -71,11 +71,12 @@ class Client:
         body = {"model": self.model, "prompt": prompt, "max_tokens": max_tokens, "temperature": 0, "return_token_ids": True}
         scores = {"logprobs": TOP, "return_tokens_as_token_ids": True}
         wait = timeout or 60 + len(prompt) / 1000 + max_tokens / 10
+        scored = self.scored
         try:
-            return parse(self.post("/v1/completions", {**body, **scores} if self.scored else body, wait)["choices"][0])
+            return parse(self.post("/v1/completions", {**body, **scores} if scored else body, wait)["choices"][0])
         except urllib.error.HTTPError as e:
             msg = e.read()[:300].decode(errors="replace")
-            if self.scored and e.code == 400 and "logprobs" in msg:
+            if scored and e.code == 400 and "logprobs" in msg:
                 self.scored = False
                 return self.complete(prompt, max_tokens, timeout)
             return Answer(None, error=f"HTTP {e.code}: {msg[:200]}")

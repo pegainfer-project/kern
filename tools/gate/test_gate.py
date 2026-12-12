@@ -181,6 +181,47 @@ def test_an_endpoint_refusing_logprobs_is_compared_by_tokens():
         server.shutdown()
 
 
+def test_every_request_refused_at_once_is_retried_without_logprobs():
+    import concurrent.futures
+    import http.server
+    import threading
+
+    n = 8
+    together = threading.Barrier(n, timeout=10)
+
+    class Spec(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def reply(self, code, body):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.reply(200, {"data": [{"id": "m"}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "logprobs" in body:
+                together.wait()
+                self.reply(400, {"error": {"message": "logprobs is not supported by this engine", "code": 400}})
+            else:
+                self.reply(200, {"choices": [{"token_ids": [5, 6], "logprobs": None}]})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spec)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        c = gate.Client(f"http://127.0.0.1:{server.server_address[1]}")
+        with concurrent.futures.ThreadPoolExecutor(n) as pool:
+            got = list(pool.map(lambda _: c.complete([1, 2], 2), range(n)))
+        assert not c.scored and [(a.ids, a.error) for a in got] == [([5, 6], None)] * n
+    finally:
+        server.shutdown()
+
+
 def test_token_ids_come_back_from_the_wire():
     c = {"token_ids": [11, 12], "logprobs": {"token_logprobs": [-0.1, -0.2],
          "top_logprobs": [{"token_id:11": -0.1, "token_id:3": -2.0}, {"token_id:12": -0.2}]}}
