@@ -229,6 +229,18 @@ def test_token_ids_come_back_from_the_wire():
     assert a.ids == [11, 12] and a.top[0] == {11: -0.1, 3: -2.0}
 
 
+def test_an_endpoint_that_stops_scoring_midway_is_reported_where_it_stopped():
+    import check
+    V = gate.Verdict
+    vs = [V(1.0, "solo", "short/1", "same", scored=True), V(2.0, "solo", "short/2", "same", scored=True),
+          V(2.5, "ladder", "pool/3", "FAIL", "no answer: HTTP 500"), V(3.0, "ladder", "pool/4", "same"),
+          V(4.0, "ladder", "pool/5", "same"), V(5.0, "drift", "solo", "FAIL", "mean drift")]
+    lost, n = check.scores_lost(vs)
+    assert (lost.key, n) == ("pool/4", 2)
+    assert check.scores_lost([V(1.0, "solo", "short/1", "same"), V(2.0, "solo", "short/2", "same")]) is None
+    assert check.scores_lost(vs[:2]) is None
+
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):

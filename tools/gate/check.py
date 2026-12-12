@@ -107,6 +107,9 @@ def main() -> int:
     if client.model != rec.header.get("model"):
         log(f"  the endpoint serves {client.model!r}, the recording is of {rec.header.get('model')!r}")
     marks = gate.run_phases(g, a.tier, log)
+    lost = scores_lost(judge.verdicts)
+    if lost:
+        judge.record("scores", lost[0].key, "FAIL", f"the endpoint stopped scoring at t={lost[0].t}s after {lost[1]} scored answers; every later answer is judged by token alone")
     vs = judge.verdicts
     drift = gate.total(gate.moments(vs))
     fails = [v for v in vs if v.verdict == "FAIL"]
@@ -115,7 +118,7 @@ def main() -> int:
         "budget": judge.budget, "marks": marks,
         "record": {"sha256": hashlib.sha256(a.record.read_bytes()).hexdigest(), "calibrations": (rec.header.get("noise") or {}).get("runs", 0),
                    "tie": tie, "wander": wander},
-        "comparisons": sum(v.phase != "drift" for v in vs), "scored": sum(v.scored for v in vs),
+        "comparisons": sum(v.phase not in ("drift", "scores") for v in vs), "scored": sum(v.scored for v in vs),
         "same": sum(v.verdict == "same" for v in vs), "near_tie": sum(v.verdict == "near_tie" for v in vs),
         "fail": len(fails), "first_fail": fails[0].__dict__ if fails else None,
         "drift": {"positions": drift.n, "mean": drift.mean, "se": drift.se if drift.n > 1 else None,
@@ -131,6 +134,14 @@ def main() -> int:
     elif a.calibrate:
         calibrate(a.record, rec, vs, judge, {"seed": seed, "tier": a.tier})
     return 1 if fails else 0
+
+
+def scores_lost(vs: list[gate.Verdict]) -> tuple[gate.Verdict, int] | None:
+    """The first answer served without scores after one served with them, and how many came scored before it."""
+    answered = sorted((v for v in vs if v.phase not in ("drift", "scores") and not v.detail.startswith("no answer")), key=lambda v: v.t)
+    first = next((i for i, v in enumerate(answered) if v.scored), None)
+    after = None if first is None else next((v for v in answered[first:] if not v.scored), None)
+    return None if after is None else (after, sum(v.scored for v in answered if v.t <= after.t))
 
 
 def drift_summary(a, vs: list[gate.Verdict], noise, done: list[str], judge: gate.Judge) -> dict:
