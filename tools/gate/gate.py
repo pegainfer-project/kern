@@ -33,6 +33,10 @@ class Answer:
     lps: list[float] = field(default_factory=list)
     top: list[dict[int, float]] = field(default_factory=list)
     error: str | None = None
+    scored: bool | None = None  # the endpoint sent logprobs; by default, whether there are any
+
+    def __post_init__(self):
+        self.scored = bool(self.lps) if self.scored is None else self.scored
 
 
 def token_id(t: str) -> int | str:
@@ -45,7 +49,7 @@ def parse(choice: dict) -> Answer:
     ignores it)."""
     lp = choice.get("logprobs") or {}
     top = [{token_id(t): v for t, v in (row or {}).items()} for row in lp.get("top_logprobs") or []]
-    return Answer(choice["token_ids"], lp.get("token_logprobs") or [], top)
+    return Answer(choice["token_ids"], lp.get("token_logprobs") or [], top, scored=choice.get("logprobs") is not None)
 
 
 @dataclass
@@ -314,7 +318,7 @@ class Judge:
                 self.wanders[a.entry.key, a.j] = max(self.wanders.get((a.entry.key, a.j), 0.0), mean)
         if self.exact and alone and verdict != "FAIL" and (verdict == "near_tie" or any(drift)):
             verdict, detail = "FAIL", f"{detail or 'same tokens'}; served alone, not exact (max drift {max(drift, default=0):.2e})"
-        self.record(phase, a.key, verdict, detail, alone=alone, scored=bool(got.lps), drift=drift, gap=gap)
+        self.record(phase, a.key, verdict, detail, alone=alone, scored=got.scored, drift=drift, gap=gap)
 
 
 # ---------------------------------------------------------------- drift

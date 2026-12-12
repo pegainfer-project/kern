@@ -77,7 +77,7 @@ This way a bug that only one length or one state slot reaches is not averaged aw
 ### Errors and missing logprobs
 
 - A timeout, an HTTP error or a wrong length is a FAIL. The first timed-out request ends the check: the server is taken to be hung.
-- A candidate that refuses logprobs with an HTTP 400 (kern-serve's pp / dp modes and speculative or widened plans, or a third-party endpoint) is compared by tokens only: near-ties use the recording's top 20, and drift is not judged. `summary.json` reports how many comparisons were `scored`.
+- A candidate that refuses logprobs with an HTTP 400 (kern-serve's pp / dp modes and speculative or widened plans, or a third-party endpoint) is compared by tokens only: near-ties use the recording's top 20, and drift is not judged. `summary.json` reports how many comparisons were `scored`. An endpoint that scored some answers and then stops (kern-serve's greedy self-check, below, firing, say) is a FAIL of its own, at the first answer that came back without scores.
 
 `check.py` exits 0 when everything passed, 1 on a FAIL, and 2 when it judged nothing (a bad flag, an uncalibrated recording). `summary.json` also names the recording it was judged against (`record.sha256`, its number of calibrations, `tie`). Calibration refuses to save a run that had a FAIL, since every bound is a maximum over runs and would only widen.
 
