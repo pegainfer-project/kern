@@ -1383,3 +1383,25 @@ button:focus-visible {
     padding: 36px 0 44px;
   }
 }
+
+@media (max-width: 460px) {
+  .k-topbar-inner,
+  .k-topbar-actions,
+  .k-nav {
+    gap: 4px;
+  }
+
+  .k-nav a,
+  .k-topbar-actions .k-btn-dark,
+  .k-topbar-actions .k-btn-ghost {
+    padding-inline: 6px;
+  }
+}
+
+@media (max-width: 370px) {
+  .k-topbar-actions .k-btn-ghost {
+    font-size: 0;
+    gap: 0;
+    padding: 10px;
+  }
+}

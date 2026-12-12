@@ -644,6 +644,7 @@ export default function App() {
           <div className="k-topbar-actions">
             <nav className="k-nav" aria-label="Primary navigation">
               <a href="/docs/">Docs</a>
+              <a href="/bench/">Bench</a>
               <a href="/studio/" className="k-nav-studio">
                 <span className="k-dot-live" aria-hidden="true" />
                 Studio
@@ -1344,6 +1345,7 @@ $ kern server --manifest candidate.json --port 8000`}</pre>
             <a href="/docs/">Docs</a>
             <a href="/studio/">Manifest Studio</a>
             <a href="/schema/">Schema</a>
+            <a href="/bench/">Agent Benchmark</a>
             <a href="/rsi/">RSI Report</a>
             <a href="/qwen38/">Qwen3.8 Bring-up</a>
             <a

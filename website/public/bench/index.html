@@ -1,0 +1,1169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>One GPU. One hour. | kern bench</title>
+    <meta
+      name="description"
+      content="How much faster can a coding agent make Inkling-2-Mini in an hour? Replay the experiments and see which submissions pass independent verification."
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;display=swap"
+    />
+    <style>
+      :root {
+        --ink: #101728;
+        --muted: #536175;
+        --blue: #204fff;
+        --line: #dde3ed;
+        --bg: #f7f9fc;
+        --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        --green: #b8ff2e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 18px;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        font:
+          16px/1.55 Inter,
+          Arial,
+          sans-serif;
+        letter-spacing: -0.014em;
+        -webkit-font-smoothing: antialiased;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid var(--blue);
+        outline-offset: 3px;
+      }
+      .wrap {
+        width: min(1120px, 90vw);
+        margin: auto;
+      }
+      header {
+        border-bottom: 1px solid var(--line);
+      }
+      header .wrap,
+      nav,
+      .logo,
+      .source,
+      .section-head,
+      .legend,
+      .controls,
+      .tag,
+      footer .wrap {
+        display: flex;
+        align-items: center;
+      }
+      header .wrap {
+        height: 68px;
+        justify-content: space-between;
+      }
+      .logo {
+        font-size: 22px;
+        letter-spacing: -0.06em;
+        font-weight: 770;
+        gap: 9px;
+      }
+      .logo i {
+        width: 13px;
+        height: 15px;
+        background: var(--green);
+        border: 1.5px solid #0e1420;
+      }
+      .logo span {
+        color: #b0bbca;
+        font-size: 20px;
+        font-weight: 400;
+        margin: 0 2px;
+      }
+      .logo b {
+        font-weight: 530;
+        font-size: 19px;
+        letter-spacing: -0.045em;
+      }
+      .logo:hover,
+      .source:hover {
+        text-decoration: none;
+      }
+      nav {
+        gap: 30px;
+        font-size: 14px;
+        font-weight: 540;
+      }
+      .source {
+        gap: 9px;
+        background: var(--ink);
+        color: white;
+        padding: 8px 15px;
+        border-radius: 7px;
+        font-size: 13px;
+        font-weight: 570;
+      }
+      .source:hover {
+        background: var(--blue);
+      }
+      .hero {
+        position: relative;
+        overflow: hidden;
+        background: linear-gradient(100deg, #fafbfe 25%, #eff4ff);
+        border-bottom: 1px solid var(--line);
+      }
+      .hero:before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(#b8c8ea 0.95px, transparent 1px) 0 0/16px 16px;
+        mask-image: linear-gradient(90deg, transparent 20%, #0009);
+      }
+      .hero .wrap {
+        position: relative;
+        display: grid;
+        grid-template-columns: 57% 43%;
+        align-items: center;
+        min-height: 390px;
+      }
+      .intro {
+        padding: 54px 0;
+        position: relative;
+        z-index: 1;
+      }
+      .tag {
+        font: 600 11px/1.45 var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.075em;
+      }
+      .tag {
+        gap: 10px;
+        color: var(--blue);
+      }
+      .tag:before {
+        content: "";
+        display: inline-block;
+        width: 24px;
+        height: 2px;
+        background: currentColor;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(46px, 5.28vw, 72px);
+        font-weight: 695;
+        line-height: 1.025;
+        letter-spacing: -0.051em;
+        margin: 19px 0 20px;
+      }
+      h1 span {
+        color: var(--blue);
+      }
+      .intro p {
+        max-width: 540px;
+        font-size: clamp(16px, 1.45vw, 19px);
+        line-height: 1.52;
+        letter-spacing: -0.023em;
+        color: #3f4e66;
+      }
+      #chip {
+        display: block;
+        width: 112%;
+        height: auto;
+        margin-left: -6%;
+        overflow: visible;
+      }
+      .strip {
+        border-bottom: 1px solid var(--line);
+      }
+      .spec {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        padding: 19px 0;
+        font-size: 14px;
+        font-weight: 570;
+        letter-spacing: -0.02em;
+      }
+      .spec div {
+        display: flex;
+        gap: 11px;
+        align-items: center;
+      }
+      .spec b {
+        font: 500 11px var(--mono);
+        color: #5a6981;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      .spec i {
+        height: 18px;
+        border-left: 1px solid var(--line);
+      }
+      section.block {
+        padding: 51px 0 54px;
+      }
+      .section-head {
+        gap: 15px;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        margin-bottom: 23px;
+      }
+      h2 {
+        font-size: clamp(28px, 3vw, 37px);
+        letter-spacing: -0.044em;
+        line-height: 1.15;
+        font-weight: 670;
+      }
+      .race {
+        border-bottom: 1px solid var(--line);
+      }
+      .race .section-head {
+        margin-bottom: 18px;
+      }
+      .modes {
+        display: flex;
+        background: #edf1f8;
+        padding: 4px;
+        border-radius: 9px;
+        gap: 3px;
+      }
+      .modes button {
+        border: none;
+        background: none;
+        font-size: 13px;
+        color: var(--muted);
+        font-weight: 550;
+        padding: 7px 15px;
+        border-radius: 6px;
+      }
+      .modes button[aria-pressed="true"] {
+        background: white;
+        color: var(--blue);
+        box-shadow: 0 1px 4px #17315c22;
+      }
+      .chart-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .chart-head b {
+        font-weight: 560;
+      }
+      .legend {
+        gap: 18px;
+        letter-spacing: 0;
+        text-transform: none;
+        font:
+          12px Inter,
+          Arial,
+          sans-serif;
+      }
+      .legend span {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .dot,
+      .diamond {
+        width: 8px;
+        height: 8px;
+        display: inline-block;
+        border-radius: 50%;
+        background: var(--muted);
+      }
+      .diamond {
+        border-radius: 1px;
+        border: 1.5px solid var(--muted);
+        background: white;
+        transform: rotate(45deg);
+      }
+      #plot {
+        display: block;
+        width: 100%;
+        height: 340px;
+        touch-action: pan-y;
+        cursor: crosshair;
+        user-select: none;
+        overflow: visible;
+      }
+      #plot text {
+        font: 12px var(--mono);
+        fill: #59677c;
+        letter-spacing: -0.02em;
+      }
+      #plot .racer {
+        font:
+          620 15px Inter,
+          Arial,
+          sans-serif;
+        fill: currentColor;
+        letter-spacing: -0.035em;
+      }
+      #plot .pace {
+        font:
+          680 19px Inter,
+          Arial,
+          sans-serif;
+        fill: currentColor;
+        letter-spacing: -0.04em;
+        font-variant-numeric: tabular-nums;
+      }
+      .controls {
+        gap: 19px;
+        display: grid;
+        grid-template-columns: 106px 1fr auto;
+        margin-top: 9px;
+      }
+      #play {
+        border: none;
+        background: var(--ink);
+        color: white;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 10px 0;
+        font-size: 14px;
+        border-radius: 7px;
+        font-weight: 570;
+      }
+      #play:hover {
+        background: var(--blue);
+      }
+      .controls span {
+        color: #71819c;
+        font: 13px var(--mono);
+      }
+      #clock {
+        font: 600 16px var(--mono);
+        color: var(--ink);
+      }
+      input[type="range"] {
+        width: 100%;
+        accent-color: var(--blue);
+        margin: 0;
+        cursor: ew-resize;
+      }
+      #moment {
+        font-size: 14px;
+        margin: 15px 0 0;
+        min-height: 22px;
+        font-variant-numeric: tabular-nums;
+      }
+      #moment b {
+        color: var(--tone);
+        font-weight: 620;
+      }
+      .footnote {
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 7px;
+        line-height: 1.65;
+      }
+      .copy a {
+        color: var(--blue);
+        font-weight: 540;
+      }
+      @media (max-width: 720px) {
+        #plot {
+          height: 289px;
+        }
+        #plot .racer {
+          font-size: 12px;
+        }
+        #plot .pace {
+          font-size: 14px;
+        }
+        #plot text {
+          font-size: 10px;
+        }
+        .chart-head {
+          font-size: 11px;
+        }
+        .legend {
+          gap: 10px;
+          font-size: 10px;
+        }
+        .legend span {
+          gap: 5px;
+        }
+        .dot,
+        .diamond {
+          width: 6px;
+          height: 6px;
+        }
+        .controls {
+          gap: 10px;
+          grid-template-columns: 79px 1fr auto;
+        }
+        #play {
+          font-size: 12px;
+          gap: 5px;
+          padding: 9px 0;
+        }
+        #clock {
+          font-size: 13px;
+        }
+        .controls span {
+          font-size: 0;
+        }
+        #moment {
+          font-size: 13px;
+          min-height: 41px;
+        }
+        .footnote {
+          font-size: 12px;
+        }
+        .modes {
+          width: 100%;
+          margin-top: 5px;
+        }
+        .modes button {
+          flex: 1;
+          font-size: 12px;
+          padding: 7px 1px;
+        }
+      }
+      .protocol {
+        display: grid;
+        grid-template-columns: 40% auto;
+        gap: 7%;
+        padding: 62px 0;
+      }
+      .copy p {
+        font-size: 16px;
+        color: #42516b;
+        margin-top: 18px;
+        line-height: 1.7;
+      }
+      .steps {
+        counter-reset: step;
+      }
+      .steps article {
+        position: relative;
+        padding: 17px 0 20px 47px;
+        border-top: 1px solid var(--line);
+        counter-increment: step;
+      }
+      .steps article:before {
+        content: "0" counter(step);
+        position: absolute;
+        left: 0;
+        top: 22px;
+        font: 550 12px var(--mono);
+        color: var(--blue);
+      }
+      .steps h3 {
+        font-size: 18px;
+        letter-spacing: -0.03em;
+        font-weight: 630;
+      }
+      .steps p {
+        font-size: 14px;
+        color: var(--muted);
+        margin-top: 5px;
+        line-height: 1.66;
+      }
+      code {
+        font: 13px var(--mono);
+        background: #edf1fa;
+        color: #254177;
+        padding: 2px 4px;
+        border-radius: 3px;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+      }
+      footer .wrap {
+        justify-content: space-between;
+        padding: 26px 0;
+        gap: 15px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      @media (max-width: 900px) {
+        .wrap {
+          width: 92vw;
+        }
+        .hero .wrap {
+          min-height: 330px;
+        }
+        .intro {
+          padding: 38px 0;
+        }
+        h1 {
+          font-size: 5.57vw;
+        }
+        .intro p {
+          font-size: 16px;
+        }
+        .spec {
+          font-size: 13px;
+        }
+        .spec div {
+          gap: 3px;
+          align-items: start;
+          flex-direction: column;
+        }
+        .protocol {
+          grid-template-columns: 36% auto;
+          gap: 6%;
+        }
+      }
+      @media (max-width: 670px) {
+        .wrap {
+          width: 90vw;
+        }
+        header .wrap {
+          height: 55px;
+        }
+        .logo {
+          font-size: 20px;
+        }
+        .logo b {
+          font-size: 17px;
+        }
+        nav {
+          gap: 14px;
+        }
+        nav a:not(.source) {
+          display: none;
+        }
+        .source {
+          font-size: 12px;
+          padding: 7px 12px;
+        }
+        .hero .wrap {
+          display: block;
+        }
+        .intro {
+          padding: 34px 0 0;
+        }
+        .hero:before {
+          mask-image: linear-gradient(transparent 28%, #0008);
+        }
+        h1 {
+          font-size: 10.1vw;
+          margin: 15px 0;
+        }
+        .intro p {
+          font-size: 15px;
+        }
+        #chip {
+          width: min(94%, 360px);
+          margin: -5px auto -9px;
+        }
+        .spec {
+          flex-wrap: wrap;
+          gap: 13px 4%;
+          padding: 17px 0;
+          font-size: 12px;
+        }
+        .spec div {
+          width: 48%;
+        }
+        .spec i {
+          display: none;
+        }
+        .spec b {
+          font-size: 10px;
+        }
+        section.block {
+          padding: 32px 0;
+        }
+        .section-head {
+          gap: 9px;
+          margin-bottom: 18px;
+        }
+        .protocol {
+          display: block;
+          padding: 35px 0;
+        }
+        .copy p {
+          font-size: 15px;
+        }
+        .steps {
+          margin-top: 30px;
+        }
+        .steps article {
+          padding-left: 34px;
+        }
+        footer .wrap {
+          align-items: start;
+          flex-direction: column;
+          gap: 5px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <a class="logo" href="/" aria-label="kern home"><i></i>kern <span>/</span> <b>bench</b></a>
+        <nav aria-label="Main">
+          <a href="#replay">Race</a><a href="#protocol">Protocol</a>
+          <a class="source" href="https://github.com/xiaguan/kern-bench"
+            ><svg
+              viewBox="0 0 24 24"
+              width="17"
+              height="17"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18" />
+            </svg>
+            GitHub ↗</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="wrap">
+          <div class="intro">
+            <div class="tag">Kern bench &nbsp; / &nbsp; Experiment 01</div>
+            <h1>One GPU. One hour.<br /><span>How much faster?</span></h1>
+            <p>
+              GPT-6.3 Astra, Gemini 4 Neon and Kimi K3.1 Pro each get 60 minutes to speed up the same
+              inference engine. Can they keep its answers correct?
+            </p>
+          </div>
+          <svg id="chip" viewBox="0 0 500 350" aria-hidden="true"></svg>
+        </div>
+      </section>
+      <div class="strip">
+        <div class="spec wrap">
+          <div><b>Model</b>Inkling-2-Mini</div>
+          <i></i>
+          <div><b>Hardware</b>RTX PRO 5000 · 72 GB</div>
+          <i></i>
+          <div><b>Workload</b>33 scenarios</div>
+          <i></i>
+          <div><b>Budget</b>3,600 s per agent</div>
+        </div>
+      </div>
+      <section class="race block" id="replay">
+        <div class="wrap">
+          <div class="section-head">
+            <h2>The 60-minute race</h2>
+            <div class="modes" role="group" aria-label="Development workload">
+              <button data-mode="quick" aria-pressed="true">6 scenarios</button
+              ><button data-mode="full" aria-pressed="false">All 33 scenarios</button>
+            </div>
+          </div>
+          <div class="chart-head">
+            <b>Best speedup so far</b>
+            <div class="legend" id="legend"></div>
+          </div>
+          <svg
+            id="plot"
+            role="img"
+            aria-label="Best development speedup by elapsed minute. Use the time slider to explore the results."
+          ></svg>
+          <div class="controls">
+            <button id="play" type="button">▶ Replay</button
+            ><input
+              type="range"
+              min="0"
+              max="3600"
+              value="3600"
+              id="time"
+              aria-label="Elapsed trial time in seconds"
+            /><span><output id="clock" for="time">60:00</output> / 60:00</span>
+          </div>
+          <p id="moment"></p>
+          <p class="footnote" id="method"></p>
+        </div>
+      </section>
+      <section class="wrap protocol" id="protocol">
+        <div class="copy">
+          <h2>Why this test?</h2>
+          <p>
+            When GPT-6.3 Astra arrived, I had trouble telling how good it was. Several models could already
+            write a convincing CUDA kernel. I wanted to know which ones could find the bottleneck, test a
+            change and ship a working engine before the clock ran out.
+          </p>
+          <p>
+            I took an
+            <a
+              href="https://github.com/pegainfer-project/kern-inkling-2mini/tree/4e7d99fc9388dd633a153da51efbe7847b91930b"
+              >early build of Inkling-2-Mini</a
+            >
+            and gave each agent the same
+            <a href="https://github.com/xiaguan/kern-bench/blob/main/loop.md">instructions</a>. The only
+            prompt was <code>Read ./loop.md and follow it.</code>
+          </p>
+          <p>
+            I ran each model once, using Codex with xhigh effort for Astra, agy with xhigh effort for Neon and
+            Kimi Code with Highspeed and max effort for Kimi. Tool use, agent coordination and inference speed
+            all affect the outcome.
+          </p>
+        </div>
+        <div class="steps">
+          <article>
+            <h3>Start with the same engine</h3>
+            <p>
+              Each trial gets a fresh Docker workspace with the same source, weights, build cache and
+              performance report. The baseline costs 33,090 weighted GPU seconds. The workload combines 13
+              prefill shapes and 20 speculative decoding shapes.
+            </p>
+          </article>
+          <article>
+            <h3>Let the agent run the experiment</h3>
+            <p>
+              Agents can change kernels and the execution graph, run benchmarks and delegate work. All workers
+              share one GPU and one clock. Only the last commit on the starting branch is graded.
+            </p>
+          </article>
+          <article>
+            <h3>Check the final commit</h3>
+            <p>
+              After the trial, rebuild from clean source. Verify the manifest, compare greedy generation and
+              check draft acceptance. Then replay 34,893 positions from 76 prompts. Mean KL divergence must
+              stay at or below 0.012.
+            </p>
+          </article>
+          <article>
+            <h3>Measure the speedup</h3>
+            <p>
+              Run baseline, candidate, candidate, baseline on the same GPU. Weight each scenario’s median
+              latency by its call count, covering 371,201 calls in total. Divide the median baseline cost by
+              the median candidate cost. A single dropped call invalidates a measurement. Only this
+              independent run determines the official score.
+            </p>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <span>kern bench &nbsp; / &nbsp; Inkling-2-Mini · SM120</span
+        ><a href="https://github.com/xiaguan/kern-bench">Code, patches and results ↗</a>
+      </div>
+    </footer>
+    <script id="results-data" type="application/json">
+      {
+        "runs": [
+          {
+            "agent": "codex",
+            "elapsed": 3530,
+            "quick": [
+              [409, 1.982705, 12],
+              [532, 2.006365, 16],
+              [664, 2.217577, 12],
+              [1141, 2.398648, 12],
+              [1403, 2.566476, 12],
+              [1547, 2.593852, 16],
+              [1735, 2.563455, 12],
+              [1836, 2.605647, 12],
+              [2049, 2.625286, 12],
+              [2165, 2.679415, 16],
+              [2241, 2.637075, 12],
+              [2374, 2.68731, 12],
+              [2480, 2.727108, 12],
+              [2598, 2.784043, 16],
+              [2757, 2.754196, 12],
+              [2877, 2.747118, 12],
+              [3130, 2.767148, 12],
+              [3345, 2.823241, 16]
+            ],
+            "full": [
+              [532, 1.953636, 16],
+              [1547, 2.529414, 16],
+              [2165, 2.62746, 16],
+              [2598, 2.712971, 16],
+              [3345, 2.723294, 16]
+            ],
+            "status": "pass",
+            "score": 2.694244
+          },
+          {
+            "agent": "agy",
+            "elapsed": 3580,
+            "quick": [
+              [835, 1.248888, 12],
+              [1276, 1.962972, 12],
+              [1650, 2.141759, 12],
+              [1933, 2.393294, 12],
+              [2196, 2.496724, 12],
+              [2759, 2.554301, 12],
+              [3231, 2.567151, 12],
+              [3359, 2.459781, 12],
+              [3429, 2.586079, 12],
+              [3534, 2.589109, 16]
+            ],
+            "full": [[3534, 2.526213, 16]],
+            "status": "invalid",
+            "failed": "greedy"
+          },
+          {
+            "agent": "kimi",
+            "elapsed": 3109,
+            "quick": [
+              [1055, 1.681185, 16],
+              [2218, 1.787845, 16],
+              [3062, 1.215621, 16]
+            ],
+            "full": [
+              [1055, 1.658326, 16],
+              [2218, 1.766727, 16],
+              [3062, 1.219337, 16]
+            ],
+            "status": "pass",
+            "score": 1.221186
+          }
+        ]
+      }
+    </script>
+    <script>
+      // Draw the package on an isometric grid. All dimensions are in die coordinates.
+      const $ = (id) => document.getElementById(id);
+      const pt = (x, y, z) => [257 + (x - y) * 1.05, 196 + (x + y) * 0.515 - z];
+      const line = (points, color, width = 1) =>
+        '<polyline points="' +
+        points.join(" ") +
+        '" fill="none" stroke="' +
+        color +
+        '" stroke-width="' +
+        width +
+        '"/>';
+      const poly = (points, fill, edge = "#163373", w = 1) =>
+        '<polygon points="' +
+        points.join(" ") +
+        '" fill="' +
+        fill +
+        '" stroke="' +
+        edge +
+        '" stroke-width="' +
+        w +
+        '" stroke-linejoin="round"/>';
+      function slab(x, y, z, w, h, d, top, left, right, stroke, sw) {
+        const a = pt(x, y, z),
+          b = pt(x + w, y, z),
+          c = pt(x + w, y + h, z),
+          e = pt(x, y + h, z);
+        const B = pt(x + w, y, z - d),
+          C = pt(x + w, y + h, z - d),
+          E = pt(x, y + h, z - d);
+        return (
+          poly([e, c, C, E], left, stroke, sw) +
+          poly([c, b, B, C], right, stroke, sw) +
+          poly([a, b, c, e], top, stroke, sw)
+        );
+      }
+      function chip() {
+        let art =
+          '<defs><linearGradient id="board" x1="0" x2=".95" y1=".2" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d4e5ff"/></linearGradient><linearGradient id="die"><stop stop-color="#123ff5"/><stop offset="1" stop-color="#508fff"/></linearGradient><radialGradient id="halo"><stop stop-color="#2a57df" stop-opacity=".27"/><stop offset="1" stop-color="#2142a0" stop-opacity="0"/></radialGradient></defs>';
+        art += '<ellipse cx="259" cy="228" rx="205" ry="109" fill="url(#halo)"/>';
+        for (let d = 0; d < 4; d++)
+          for (let i = 0; i < 13; i++) {
+            const side = (x, y) => [pt(x, y, 0), pt(y, -x, 0), pt(-x, -y, 0), pt(-y, x, 0)][d];
+            const s = (i - 6) * 11,
+              bend = 116 + (i % 4) * 9,
+              l = 155 + ((i * 37 + 14 * d) % 55),
+              j = side(l, s * 1.38);
+            if (j[0] < 6 || j[0] > 494 || j[1] > 339) continue;
+            const ink = i % 4 === 1 ? "#668df0" : "#a6bde8";
+            art += line(
+              [side(80, s), side(bend, s), side(bend + Math.abs(s * 0.38), s * 1.38), j],
+              ink,
+              0.92,
+            );
+            art +=
+              '<circle cx="' + j[0] + '" cy="' + j[1] + '" r="2.35" fill="#f3f7ff" stroke="' + ink + '"/>';
+          }
+        for (let i = -82; i < 84; i += 7)
+          for (const [x, y] of [
+            [i, 91],
+            [91, i],
+          ]) {
+            art += slab(x, y, 7, 5, 5, 9, "#f2f7ff", "#6781bd", "#284f9c", "#194490", 0.8);
+          }
+        art += slab(-94, -94, 19, 188, 188, 11, "url(#board)", "#7b97da", "#395eae", "#163373", 1.3);
+        for (let i = -85; i < 86; i += 6) {
+          art +=
+            line([pt(i, 94, 18), pt(i, 94, 10)], "#cbdcff", 1.9) +
+            line([pt(94, i, 18), pt(94, i, 10)], "#90b6fe", 1.9);
+          for (let d = 0; d < 4; d++) {
+            const side = (x, y) => [pt(x, y, 19), pt(y, -x, 19), pt(-x, -y, 19), pt(-y, x, 19)][d];
+            art += line([side(90, i), side(83, i), side(76, i * 0.9), side(61, i * 0.9)], "#739df0", 0.84);
+          }
+        }
+        art += slab(-75, -75, 36, 150, 150, 14, "#dce7ff", "#2f5196", "#122948", "#172d60", 1.35);
+        for (let i = 0; i < 3; i++)
+          art += line(
+            [pt(-75, 75, 25 + i * 4), pt(75, 75, 25 + i * 4), pt(75, -75, 25 + i * 4)],
+            "#90beff",
+            1,
+          );
+        art += slab(-68, -68, 42, 136, 136, 6, "#182f6c", "#365cab", "#183685", "#102c6d");
+        for (let i = -59; i < 63; i += 8) {
+          for (const [x, y] of [
+            [i, 63],
+            [63, i],
+            [-66, i],
+            [i, -66],
+          ])
+            art += slab(x, y, 44, 3, 3, 2, "#edf6ff", "#91a7d4", "#5172b4", "#0a368d", 0.45);
+        }
+        art += slab(-58, -58, 53, 116, 116, 11, "url(#die)", "#1339b7", "#002884", "#051d65", 1);
+        for (let i = 0; i < 8; i++)
+          for (let j = 0; j < 8; j++) {
+            const x = -55 + i * 14,
+              y = -55 + j * 14,
+              lit = (i === 3 || i === 4) && (j === 3 || j === 4);
+            const c = lit
+              ? "#b8ff2e"
+              : ["#356cf6", "#4a8aff", "#2a5cff", "#194dff"][(i * 13 + j * 3 + Math.floor(j / 2)) % 4];
+            art += slab(
+              x,
+              y,
+              lit ? 66 : 55,
+              12,
+              12,
+              lit ? 13 : 2,
+              c,
+              lit ? "#89cb1a" : "#1338c0",
+              lit ? "#589309" : "#1938af",
+              lit ? "#163462" : "#b9d9ff",
+              0.75,
+            );
+            if (!lit)
+              for (let l = 3; l < 12; l += 3)
+                art += line([pt(x + l, y + 1, 55), pt(x + l, y + 11, 55)], "#8bbdff", 0.57);
+          }
+        art +=
+          '<g stroke="#1e4adc" fill="none" stroke-width="1.2"><path d="M264 129L329 53H410"/><circle cx="264" cy="129" r="3.5" fill="white"/></g><text x="329" y="46" font-family="monospace" font-size="11" letter-spacing="1.1" fill="#1f45b6">SM120  /  GPU</text>';
+        $("chip").innerHTML = art;
+      }
+      chip();
+      const runs = JSON.parse($("results-data").textContent).runs;
+      const colors = { codex: "#2451ff", agy: "#8051dc", kimi: "#008477" };
+      const clock = (seconds) =>
+        [Math.floor(seconds / 60), seconds % 60].map((t) => String(t).padStart(2, "0")).join(":");
+      const time = $("time"),
+        play = $("play"),
+        plot = $("plot");
+      const names = { codex: "Astra", agy: "Neon", kimi: "Kimi" };
+      const finish = runs
+        .map((r) => {
+          const result = {
+            pass: r.score?.toFixed(3) + "× verified",
+            invalid: r.failed === "greedy" ? "failed the greedy check" : "failed verification",
+            grading: "under review",
+            running: "in progress",
+          };
+          return `<b style="--tone:${colors[r.agent]}">${names[r.agent]}</b> ${result[r.status]}`;
+        })
+        .join(" &nbsp;·&nbsp; ");
+      const speed = (v) => v.toFixed(2) + "×";
+      let mode = "quick",
+        frame,
+        left,
+        right,
+        x,
+        y,
+        compact;
+      function draw() {
+        const w = plot.clientWidth,
+          h = plot.clientHeight;
+        compact = w < 670;
+        left = compact ? 33 : 47;
+        right = w - (compact ? 60 : 161);
+        x = (t) => left + ((right - left) * t) / 3600;
+        y = (v) => h - 35 - ((v - 1) * (h - 67)) / 2;
+        let grid = "",
+          paths = "",
+          marks = "",
+          fills = "";
+        for (let i = 0; i <= 4; i++) {
+          const v = 1 + i / 2;
+          grid += `<path d="M${left} ${y(v)}H${right}" stroke="${i ? "#dbe3f0" : "#aebbcf"}" stroke-dasharray="${i ? "3 4" : "none"}"/><text text-anchor="end" x="${left - 8}" y="${y(v) + 4}">${v.toFixed(1)}×</text>`;
+        }
+        for (let i = 0; i <= 60; i += compact ? 15 : 10) {
+          grid += `<path d="M${x(i * 60)} ${y(1)}V${y(3)}" stroke="#e4e9f2"/><text x="${x(i * 60)}" y="${h - 10}" text-anchor="middle">${i}m</text>`;
+        }
+        grid += `<g transform="translate(${right - 1} 5)"><path d="M0 22V0" stroke="#394a62" stroke-width="1.5"/><path fill="#394a62" d="M0 0h5v5H0zM10 0h5v5h-5zM5 5h5v5H5zM15 5h5v5h-5zM0 10h5v5H0zM10 10h5v5h-5z"/></g>`;
+        for (const r of runs) {
+          const color = colors[r.agent];
+          let d = `M${left} ${y(1)}`,
+            best = 1;
+          for (const [t, v, n] of r[mode]) {
+            if (v <= best) {
+              marks += `<path d="M${x(t)} ${y(best)}V${y(v)}" stroke="${color}" opacity=".4" stroke-dasharray="2 3"/><circle cx="${x(t)}" cy="${y(v)}" r="${compact ? 2 : 3}" fill="${color}" opacity=".55"/>`;
+              continue;
+            }
+            best = v;
+            d += `H${x(t)}V${y(v)}`;
+            const radius = compact ? 2.5 : 3.6;
+            marks +=
+              n === 12
+                ? `<circle cx="${x(t)}" cy="${y(v)}" r="${radius}" fill="${color}" stroke="white" stroke-width="1.2"/>`
+                : `<path transform="translate(${x(t)} ${y(v)}) scale(${radius / 4})" d="M0 -5L5 0 0 5 -5 0Z" fill="white" stroke="${color}" stroke-width="2"/>`;
+          }
+          const end = x(r.elapsed);
+          d += "H" + end;
+          fills += `<linearGradient id="fill-${r.agent}" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".09"/><stop offset="1" stop-color="${color}" stop-opacity=".01"/></linearGradient><path d="${d}V${y(1)}H${left}Z" fill="url(#fill-${r.agent})"/>`;
+          paths += `<path stroke="${color}" stroke-width="${compact ? 2.2 : 3}" d="${d}" fill="none" stroke-linejoin="round"/>`;
+        }
+        plot.innerHTML = `${grid}<clipPath id="played"><rect id="window" width="0" height="${h}"/></clipPath><g clip-path="url(#played)">${fills}${paths}${marks}</g><g id="tips"></g>`;
+        update();
+      }
+      function update() {
+        const t = Number(time.value);
+        $("clock").textContent = clock(t);
+        time.setAttribute("aria-valuetext", Math.floor(t / 60) + " minutes " + (t % 60) + " seconds");
+        $("window").setAttribute("width", x(t));
+        const standings = runs
+          .map((r) => {
+            const end = Math.min(t, r.elapsed);
+            const best = Math.max(1, ...r[mode].filter(([at]) => at <= end).map(([, v]) => v));
+            return { r, end, best };
+          })
+          .sort((a, b) => b.best - a.best);
+        const event = events.findLast((e) => e.at <= t);
+        $("moment").innerHTML =
+          t === 3600 ? finish : (event?.note ?? "All three agents start with the same engine at 1.00×.");
+        let tips =
+          t > 0 && t < 3600
+            ? `<path d="M${x(t)} ${y(3)}V${y(1)}" stroke="#798ba5" stroke-dasharray="3 4"/>`
+            : "";
+        let prev = y(1) + (compact ? 2 : 4);
+        const gap = compact ? 36 : 32;
+        for (const s of [...standings].reverse()) {
+          s.label = Math.min(Math.max(y(s.best), compact ? 57 : 0), prev);
+          prev = s.label - gap;
+        }
+        for (const { r, end, best, label } of standings) {
+          const color = colors[r.agent],
+            cx = x(end),
+            cy = y(best);
+          const radius = compact ? 4 : 6,
+            start = right + (compact ? 11 : 23);
+          tips += `<g color="${color}"><path d="M${cx} ${cy}L${start - 4} ${label}" fill="none" stroke="currentColor" opacity=".55" stroke-dasharray="3 3"/>
+  <circle cx="${cx}" cy="${cy}" r="${radius + 4}" fill="currentColor" opacity=".13"/>
+  <circle cx="${cx}" cy="${cy}" r="${radius}" fill="currentColor" stroke="white" stroke-width="1.7"/>
+  <text class="racer" x="${start}" y="${label + (compact ? -4 : 5)}">${names[r.agent]}</text>
+  <text class="pace" x="${compact ? start : right + 83}" y="${label + (compact ? 12 : 6)}">${speed(best)}</text></g>`;
+        }
+        $("tips").innerHTML = tips;
+      }
+      function stop() {
+        cancelAnimationFrame(frame);
+        frame = null;
+        play.textContent = +time.value === 3600 ? "▶ Replay" : "▶ Play";
+      }
+      time.oninput = () => {
+        stop();
+        update();
+      };
+      play.onclick = () => {
+        if (frame) {
+          stop();
+          return;
+        }
+        if (+time.value === 3600) time.value = 0;
+        const start = performance.now(),
+          from = +time.value;
+        play.textContent = "Ⅱ Pause";
+        function tick(now) {
+          time.value = Math.round(from + (now - start) * 0.18);
+          update();
+          if (+time.value >= 3600) stop();
+          else frame = requestAnimationFrame(tick);
+        }
+        frame = requestAnimationFrame(tick);
+      };
+      function scrub(e) {
+        time.value = Math.round(
+          ((e.clientX - plot.getBoundingClientRect().left - left) * 3600) / (right - left),
+        );
+        time.oninput();
+      }
+      plot.onpointerdown = (e) => {
+        plot.setPointerCapture(e.pointerId);
+        scrub(e);
+      };
+      plot.onpointermove = (e) => {
+        if (plot.hasPointerCapture(e.pointerId)) scrub(e);
+      };
+      let events;
+      function workload(next) {
+        mode = next;
+        events = runs
+          .flatMap((r) => r[mode].map(([at, v]) => ({ at, v, agent: r.agent })))
+          .sort((a, b) => a.at - b.at);
+        const best = new Map(runs.map((r) => [r.agent, 1]));
+        for (const event of events) {
+          const { at, v, agent } = event,
+            previous = best.get(agent);
+          const passed = [...best]
+            .filter(([, score]) => previous < score && score < v)
+            .map(([a]) => names[a]);
+          const action = passed.length
+            ? "passed " + passed.join(" and ") + " at " + speed(v)
+            : v > previous
+              ? "set a new personal best of " + v.toFixed(3) + "×"
+              : "measured " + speed(v) + ", below its best of " + speed(previous);
+          event.note = `<b style="--tone:${colors[agent]}">${clock(at)} &nbsp; ${names[agent]}</b> ${action}.`;
+          best.set(agent, Math.max(previous, v));
+        }
+        for (const b of document.querySelectorAll("[data-mode]"))
+          b.setAttribute("aria-pressed", b.dataset.mode === mode);
+        $("legend").innerHTML =
+          (mode === "quick" ? '<span><i class="dot"></i>Quick</span>' : "") +
+          '<span><i class="diamond"></i>Full run</span>';
+        $("method").textContent =
+          mode === "quick"
+            ? "The same six scenarios are compared against matching baselines. Quick runs use 12 samples per scenario, full runs use 16. Faint dots show slower attempts. Lines end at submission."
+            : "Each step marks a new best across all 33 scenarios, with 16 samples each. Faint dots show slower attempts. Lines end at submission.";
+        draw();
+      }
+      for (const b of document.querySelectorAll("[data-mode]")) b.onclick = () => workload(b.dataset.mode);
+      workload(mode);
+      new ResizeObserver(draw).observe(plot);
+    </script>
+  </body>
+</html>
