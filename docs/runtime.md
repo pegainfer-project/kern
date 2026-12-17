@@ -251,7 +251,8 @@ process); off, the runtime touches nothing of it. It speaks CUPTI's subscriber-s
 needs libcupti 13.3 or newer at run time and refuses an older one; a process that already holds a V1
 CUPTI subscription (kineto, nsys) cannot also trace. While on, every program `issue` registers an `Issue`
 (program, the var values it reads, graph or eager, `kv` = the sum of the last `Fill::SeqLen` input
-written since the previous issue, and for a graph the call each kernel node came from, recorded at
+written since the previous issue, or the sum a host that writes it through `region` told with
+`Runtime::tell_kv`, and for a graph the call each kernel node came from, recorded at
 capture: a program captured off one stream is a chain, so its kernels run in node order) and runs under
 a CUPTI external correlation id: the issue's sequence number, plus the call for an eager program.
 A graph the host captured (`enqueue_after` under the host's capture) is launched by the host, with no
@@ -263,6 +264,8 @@ because a capture the host never reports (another library's, or one that failed)
 untaken, and the next graph to end, which holds none of them, must get none. A launch then registers
 one issue per program, numbered in a row, under one id that says how many, and a kernel record goes to
 the issue whose nodes name it; a node none of them added is the host's own kernel and stays unclaimed.
+The first program of a launch takes the `kv` told since the last issue; one told during the capture is
+dropped with it.
 A `launched()` with no `launching()` before it on its thread does nothing, and a `launching()` ends one
 that never reached its `launched()`: a host whose hooks fail must not leave an id on the thread.
 `trace::collect()` flushes CUPTI twice and returns `Collected { steps, unclaimed }`: each `Step` is an issue

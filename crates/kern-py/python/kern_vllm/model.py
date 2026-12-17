@@ -41,6 +41,12 @@ per block, and the page a step runs on is its last token's block. vLLM
 copies the state there from the previous block before the step (a whole
 page, `linear_attention_state_copy_func`), so the programs see one page per
 sequence, as without caching.
+
+Under `KERN_TRACE_DIR` the runtime records every kernel of the process
+(`kern.trace`) as TP rank `i` of replica `dp=<j>`. A program enqueued is a
+step; so is a program in a decode graph vLLM captured, each time vLLM
+replays it. Each is told its rows' summed lengths, from vLLM's bounds on
+the CPU, never from the device (`kern_vllm.trace`).
 """
 import functools
 import os
@@ -51,7 +57,7 @@ import torch
 from torch import nn
 
 import kern
-from kern import group
+from kern import group, trace
 from kern.host import DTYPES, checkpoint, host_region, region
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.distributed import get_tp_group, tensor_model_parallel_all_gather
@@ -66,6 +72,7 @@ from vllm.v1.kv_cache_interface import FullAttentionSpec, MLAAttentionSpec
 
 from kern_vllm.backend import KernAttentionBackend, KernMLABackend, KernStateBackend
 from kern_vllm.batch import prefill_seqs, runs
+from kern_vllm.trace import held_cpu, tell
 
 logger = init_logger(f"vllm.{__name__}")
 INPUTS = ("token_ids", "positions", "slot_mapping", "seq_lens", "cu_seqlens_q", "block_table")
@@ -185,10 +192,19 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
         self.m = m
         self.prefill_seqs = prefill_seqs(m)
         self.group = get_tp_group().cpu_group if m.get("topology") else None
+        root = os.environ.get("KERN_TRACE_DIR")
+        if root:
+            trace.start()
         self.rt = kern.Runtime(os.environ["KERN_MANIFEST"], os.environ["KERN_KERNELS"],
                                [checkpoint(vllm_config.model_config.model, vllm_config.model_config.revision)],
                                torch.cuda.current_device(),
                                None if self.group is None else group.topology(m, self.group))
+        self.traced = bool(root)
+        if root:
+            replica = vllm_config.parallel_config.data_parallel_index
+            trace.record(self.rt, os.path.join(root, f"dp={replica}"),
+                         0 if self.group is None else torch.distributed.get_rank(self.group))
+            tell(self.rt)
         if self.group is not None:
             group.connect(self.rt, m, self.group)
         self.layers = nn.ModuleDict({f"l{i}": stub(n, i, h) for n, i, h in host_states(m)})
@@ -321,6 +337,8 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
             b["block_table"][:rows, :width].copy_(attn.block_table_tensor[r0:r1, :width])
         if self.line_table is not None:
             b[self.line_table][:, :rows].copy_(lines[:, r0:r1])
+        if self.traced and (lens := held_cpu(attn)) is not None:
+            self.rt.tell_kv(int(lens[r0:r1].sum()))
         self.rt.enqueue_after(program, {"tokens": k, "seqs": rows}, stream)
         self.out[t0:t1].copy_(b["hidden"][:k])
 

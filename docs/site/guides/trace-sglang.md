@@ -197,8 +197,9 @@ the kernel time in a step.
 
 - With `--dp-size` above one, every replica is a group of its own: each
   writes under `<dir>/dp=<i>` and watches its own `rotate`.
-- A hosted step has no `kv`: the host writes a step's inputs itself, so the
-  runtime does not see the context the step ran over. The `shape` of a graph
-  step is the batch SGLang captured the graph for.
+- A prefill step's `kv` is its sequences' summed lengths, which the plugin
+  tells the runtime because it writes the step's inputs itself. A decode
+  graph step has none: SGLang replays the graph without calling the model.
+  The `shape` of a graph step is the batch SGLang captured the graph for.
 - CUPTI admits one such subscriber per process: a server that also runs
   kineto or `nsys` cannot be traced at the same time.

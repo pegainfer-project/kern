@@ -90,11 +90,16 @@ fn a_chunk_bucket_is_the_call_in_the_middle_of_its_steps() {
 }
 
 #[test]
-fn what_no_caller_drives_is_counted_and_another_manifests_trace_is_refused() {
+fn what_has_no_batch_is_counted_and_another_manifests_trace_is_refused() {
     let load = Step { program: "load".into(), shape: String::new(), vars: BTreeMap::new(), kv: None, ns: 5 };
     let once = Protocol { once: vec!["load".into()], ..protocol() };
     let s = Served::new(&[load.clone(), decode(1, 8, 1)], &once).unwrap();
     assert_eq!((s.other, s.buckets.len(), s.ns()), (1, 1, 1));
+    // A hosted manifest's `head`, which the host runs by name after every step.
+    let head = Step { program: "head".into(), shape: "seqs<=1".into(), vars: vars(1, 0), kv: None, ns: 2 };
+    let hosted = Protocol { others: vec!["head".into()], ..protocol() };
+    let s = Served::new(&[decode(1, 8, 1), head.clone(), decode(1, 9, 1), head], &hosted).unwrap();
+    assert_eq!((s.other, s.buckets.len(), s.ns()), (2, 1, 2));
     let err = Served::new(&[load, decode(1, 8, 1)], &protocol()).unwrap_err().to_string();
     assert!(err.contains("a `load` step, and the manifest has no program of that name"), "{err}");
 

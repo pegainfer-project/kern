@@ -385,6 +385,86 @@ the manifest's `tokens` bound (8192; workspaces and scratch are sized for it),
 and `--max-num-seqs` must not exceed `seqs` (128); the model refuses to build
 otherwise.
 
+### Tracing
+
+With `KERN_TRACE_DIR` set, the plugin keeps every kernel the model's process
+runs, stamped by the GPU (CUPTI's hardware event system,
+[runtime.md](runtime.md) "Tracing"), in the Parquet files kern-serve's
+`--trace-dir` writes ([serve.md](serve.md) "Tracing"), as SGLang's plugin
+does ([sglang.md](sglang.md) "Tracing"). The library path and `rotate` are
+the same:
+
+```bash
+# libcupti 13.3 or newer, as the first libcupti.so on the library path
+pip install --no-deps --target /opt/cupti 'nvidia-cuda-cupti==13.4.*'
+ln -s libcupti.so.13 /opt/cupti/nvidia/cu13/lib/libcupti.so
+export LD_LIBRARY_PATH=/opt/cupti/nvidia/cu13/lib:$LD_LIBRARY_PATH
+
+KERN_TRACE_DIR=/var/kern-trace KERN_MANIFEST=... vllm serve ...
+touch /var/kern-trace/dp=0/rotate    # close the files being written, to read them now
+```
+
+- **Where the tracer starts.** vLLM calls the plugin's `register()` in every
+  process. A worker calls it in `WorkerWrapperBase.init_worker`, before
+  `init_device` makes the process's CUDA context (vLLM main `e501a19`), which
+  is where the hardware event system has to be chosen. vLLM does not catch
+  what `register()` raises, and the API server calls it too, so there a
+  tracer that cannot start says nothing. The model asks for it again before
+  it loads, and a tracer that still cannot start stops the server with the
+  reason.
+- **Where the files go.** Replica `i` writes under `<dir>/dp=<i>`
+  (`parallel_config.data_parallel_index`, which vLLM keeps when it treats a
+  dense model's replicas as independent engines), and a TP rank is the
+  file's `rank`. A single replica writes `dp=0`.
+- **A step** is each program the model enqueues, and each program in a
+  decode graph vLLM captured, each time vLLM replays the graph (torch's
+  graph hooks, `kern.trace`). Under `FULL_DECODE_ONLY` a decode step is one
+  `decode` step with `graph` true, and `head` an eager step after it.
+  vLLM's own kernels are the rows no step claims.
+- **A step's `kv`** is the summed lengths of the positions its rows hold
+  (DCP-local under decode context parallelism), the same sum kern-serve
+  records. The plugin writes `seq_lens` through a region, so the runtime
+  does not see it, and the plugin tells the runtime
+  (`Runtime.tell_kv`) from vLLM's CPU bounds
+  (`seq_lens_cpu_upper_bound`, `dcp_local_seq_lens_cpu_upper_bound`), so
+  the device is never read. An eager program is told its own rows. A
+  replayed graph gets the sum the metadata builder told for the step, since
+  vLLM builds metadata every step even when it does not call the model.
+  Under asynchronous speculative decoding the bound counts every draft as
+  accepted.
+
+`KERN_TRACE` (one JSON line per step, above) is independent of it and stays
+the light way to a workload. The Parquet trace is the one with the kernels'
+GPU time and the gaps between steps. `kern workload` reads either: a
+hosted trace's `head` steps, a program without a batch, are counted and
+not priced.
+
+**Measured** (2026-12-17, one RTX PRO 6000 Blackwell, `sm_120a`, driver
+580.178 / CUDA 13.0, vLLM 0.34.0, libcupti 13.4.92 first on the path). The
+manifest is a toy written for the plugin's contract: one attention layer
+and one state layer over vLLM's pages, three kernels, no model. vLLM 0.35
+and main no longer have `FullAttentionSpec`, which `kern_vllm` imports.
+`cudagraph_mode: NONE`, one request of 5 prompt tokens and 20 out, then 8
+concurrent of 10 to 80 prompt tokens and 32 out each, with `KERN_TRACE` on
+as well:
+
+- The tracer started in `register()`: `kern.hes` true, no record dropped,
+  files under `dp=0/date=…/rank=0`. Started with the image's libcupti 13.0
+  instead, the server did not come up, and said why at model load.
+- 159 steps: 7 `prefill`, 57 `decode`, 95 `head`. Every `prefill` and
+  `decode` step has its `kv`, no `head` step has one: the first request is
+  a `prefill` at 5, then `decode` at 6, 7, …, 24, and the eight run as
+  `decode` steps of 8 rows, `kv` 8 more every step.
+- Grouped by vLLM step, the `kv` of its programs adds up to the sum of
+  the `KERN_TRACE` line of the same step in all 61 steps that ran a
+  program (the profile run before the cache exists runs none).
+- `kern workload` turns the steps file into 18 scenarios, contexts
+  included.
+
+The decode graph is not measured: under `FULL_DECODE_ONLY` the capture
+stops at `cuGraphGetId`, which driver 580 does not export and the runtime
+calls to name a capture's graph while tracing.
+
 ## Results
 
 2026-09-25, one GB300, vLLM `e97573215`. Both servers use the same scheduling

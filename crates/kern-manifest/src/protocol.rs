@@ -362,6 +362,9 @@ pub struct Protocol {
     /// Programs the runtime runs inside weight loading, in name order: no
     /// caller runs them.
     pub derive: Vec<String>,
+    /// Every other program, which a caller runs by name with no batch to
+    /// shape it (a hosted manifest's `head`), in name order.
+    pub others: Vec<String>,
     /// How a rank group splits the states among its members.
     pub shards: Shards,
 }
@@ -729,6 +732,12 @@ impl Protocol {
             errs.push("no program with a `batch` writes a `tokens` output: no call hands a token back".into());
         }
 
+        let others = m
+            .programs
+            .iter()
+            .filter(|(_, p)| p.batch.is_none() && !p.once && !p.derive)
+            .map(|(n, _)| n.clone())
+            .collect();
         if errs.is_empty() {
             Ok(Protocol {
                 rows,
@@ -741,6 +750,7 @@ impl Protocol {
                 forwards,
                 once,
                 derive,
+                others,
                 shards: Shards::of(m),
             })
         } else {

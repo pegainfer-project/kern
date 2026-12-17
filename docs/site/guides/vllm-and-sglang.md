@@ -71,7 +71,9 @@ and cache defaults.
   runs `track_mamba_states_all_layers` inside the decode graph.
 
 To record GPU-stamped per-kernel Parquet traces from a hosted SGLang server,
-see [Trace an SGLang server](/guides/trace-sglang).
+see [Trace an SGLang server](/guides/trace-sglang). A vLLM server records the
+same files with the same `KERN_TRACE_DIR` and libcupti, under
+`<dir>/dp=<replica>`.
 
 ## vLLM vs SGLang hosting
 
@@ -82,4 +84,4 @@ see [Trace an SGLang server](/guides/trace-sglang).
 | Prefix caching | `--enable-prefix-caching` (align mode) | `--mamba-radix-cache-strategy extra_buffer` |
 | CUDA graphs | `-cc '{"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}'` | Decode graphs on; `--disable-prefill-cuda-graph` |
 | Multi-rank | One kern rank per TP rank over `torch.distributed` gloo | One kern rank per TP rank over `torch.distributed` gloo |
-| Kernel tracing | Step histograms (`KERN_TRACE`) | GPU-stamped Parquet traces (`KERN_TRACE_DIR`, [guide](/guides/trace-sglang)) |
+| Kernel tracing | Step histograms (`KERN_TRACE`); GPU-stamped Parquet traces (`KERN_TRACE_DIR`, under `<dir>/dp=<i>`) | GPU-stamped Parquet traces (`KERN_TRACE_DIR`, [guide](/guides/trace-sglang)) |

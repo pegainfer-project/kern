@@ -189,9 +189,11 @@ pub struct Runtime {
     graphs: BTreeMap<(String, Dense), sys::CUgraphExec>,
     /// Per graph captured while tracing: the call each kernel node came from.
     traced: BTreeMap<(String, Dense), Arc<BTreeMap<u32, u32>>>,
-    /// While tracing, the sum of the `seq_len` fill last written, which
-    /// the next issue takes ([`trace::NO_KV`]: none since the last).
-    kv: std::sync::atomic::AtomicU64,
+    /// While tracing, the sum of the `seq_len` fill last written or told
+    /// ([`Runtime::tell_kv`]), which the next issue takes
+    /// ([`trace::NO_KV`]: none since the last). Shared with every
+    /// [`HostGraph`], whose launch is an issue the runtime does not make.
+    kv: Arc<std::sync::atomic::AtomicU64>,
     /// While tracing, what the host's capture took, until
     /// [`Runtime::captured`] hands it over.
     hosted: std::sync::Mutex<host::Hosted>,

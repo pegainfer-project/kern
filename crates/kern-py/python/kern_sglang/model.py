@@ -147,6 +147,7 @@ class KernForCausalLM(nn.Module):
         self.config = config.get_text_config()
         self.group = get_tp_group().cpu_group if m.get("topology") else None
         root = os.environ.get("KERN_TRACE_DIR")
+        self.traced = bool(root)
         if root:
             trace.start()
         self.rt = kern.Runtime(os.environ["KERN_MANIFEST"], os.environ.get("KERN_KERNELS"),
@@ -281,6 +282,8 @@ class KernForCausalLM(nn.Module):
             b["block_table"][:rows, : first.shape[1]].copy_(first // span)
         for t in self.tables:
             b[t][:, :rows].copy_(lines[r0:r1].expand(b[t].shape[0], -1))
+        if self.traced and fb.seq_lens_cpu is not None:
+            self.rt.tell_kv(int(local_lens(fb.seq_lens_cpu[r0:r1] - ahead, w, r).sum()))
         self.rt.enqueue_after(program, {"tokens": k, "seqs": rows}, torch.cuda.current_stream().cuda_stream)
         hidden[t0:t1].copy_(b["hidden"][:k])
 

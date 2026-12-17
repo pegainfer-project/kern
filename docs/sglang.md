@@ -373,6 +373,13 @@ the same manifest, so each writes under `<dir>/dp=<i>` and `rank` stays the
 rank within its group. Each replica watches its own `rotate`:
 `for d in <dir>/dp=*; do touch "$d/rotate"; done` closes them all.
 
+A step the model enqueues has its `kv`: the plugin writes `seq_lens`
+through a region, which the runtime does not see, so it tells the runtime
+the call's summed lengths (`Runtime.tell_kv`, DCP-local, from
+`ForwardBatch.seq_lens_cpu`). A decode graph SGLang replays without
+calling the model, and nothing of the plugin's runs before the replay with
+the batch's lengths, so a graph step's `kv` is null.
+
 **Measured** (2026-11-10, one GB300, Qwen3.8-27B, SGLang nightly `f70e8c68`,
 the launch command at the top). 384 requests of 2048 prompt tokens and 256
 output tokens at 32 concurrent, twice per server with other prompts the
