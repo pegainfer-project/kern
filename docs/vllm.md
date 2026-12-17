@@ -385,6 +385,58 @@ the manifest's `tokens` bound (8192; workspaces and scratch are sized for it),
 and `--max-num-seqs` must not exceed `seqs` (128); the model refuses to build
 otherwise.
 
+### Tracing
+
+With `KERN_TRACE_DIR` set, the plugin keeps every kernel the model's process
+runs, stamped by the GPU (CUPTI's hardware event system,
+[runtime.md](runtime.md) "Tracing"), in the Parquet files kern-serve's
+`--trace-dir` writes ([serve.md](serve.md) "Tracing"), as SGLang's plugin
+does ([sglang.md](sglang.md) "Tracing"). The library path and `rotate` are
+the same:
+
+```bash
+# libcupti 13.3 or newer, as the first libcupti.so on the library path
+pip install --no-deps --target /opt/cupti 'nvidia-cuda-cupti==13.4.*'
+ln -s libcupti.so.13 /opt/cupti/nvidia/cu13/lib/libcupti.so
+export LD_LIBRARY_PATH=/opt/cupti/nvidia/cu13/lib:$LD_LIBRARY_PATH
+
+KERN_TRACE_DIR=/var/kern-trace KERN_MANIFEST=... vllm serve ...
+touch /var/kern-trace/dp=0/rotate    # close the files being written, to read them now
+```
+
+- **Where the tracer starts.** vLLM calls the plugin's `register()` in every
+  process. A worker calls it in `WorkerWrapperBase.init_worker`, before
+  `init_device` makes the process's CUDA context (vLLM main `e501a19`), which
+  is where the hardware event system has to be chosen. vLLM does not catch
+  what `register()` raises, and the API server calls it too, so there a
+  tracer that cannot start says nothing. The model asks for it again before
+  it loads, and a tracer that still cannot start stops the server with the
+  reason.
+- **Where the files go.** Replica `i` writes under `<dir>/dp=<i>`
+  (`parallel_config.data_parallel_index`, which vLLM keeps when it treats a
+  dense model's replicas as independent engines), and a TP rank is the
+  file's `rank`. A single replica writes `dp=0`.
+- **A step** is each program the model enqueues, and each program in a
+  decode graph vLLM captured, each time vLLM replays the graph (torch's
+  graph hooks, `kern.trace`). Under `FULL_DECODE_ONLY` a decode step is one
+  `decode` step with `graph` true, and `head` an eager step after it.
+  vLLM's own kernels are the rows no step claims.
+- **A step's `kv`** is the summed lengths of the positions its rows hold
+  (DCP-local under decode context parallelism), the same sum kern-serve
+  records. The plugin writes `seq_lens` through a region, so the runtime
+  does not see it, and the plugin tells the runtime
+  (`Runtime.tell_kv`) from vLLM's CPU bounds
+  (`seq_lens_cpu_upper_bound`, `dcp_local_seq_lens_cpu_upper_bound`), so
+  the device is never read. An eager program is told its own rows. A
+  replayed graph gets the sum the metadata builder told for the step, since
+  vLLM builds metadata every step even when it does not call the model.
+  Under asynchronous speculative decoding the bound counts every draft as
+  accepted.
+
+`KERN_TRACE` (one JSON line per step, above) is independent of it and stays
+the light way to a workload. The Parquet trace is the one with the kernels'
+GPU time and the gaps between steps.
+
 ## Results
 
 2026-09-25, one GB300, vLLM `e97573215`. Both servers use the same scheduling

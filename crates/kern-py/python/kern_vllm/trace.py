@@ -1,6 +1,7 @@
-"""Every step's shape as vLLM schedules it, one JSON line per step.
+"""Every step's shape as vLLM schedules it: one JSON line per step, and
+the context told to a runtime that records its kernels.
 
-Off unless `KERN_TRACE` names a directory. Lines go to
+The JSON lines are off unless `KERN_TRACE` names a directory. Lines go to
 `<dir>/<manifest sha12>.jsonl`, since a new manifest changes how vLLM
 batches and the two distributions must not mix:
 
@@ -15,6 +16,12 @@ replays decode without calling the model, but builds metadata every step.
 The calling thread only enqueues; encoding and writing happen on a listener
 thread. Files rotate at `KERN_TRACE_MAX_BYTES` (256 MiB), rotated files are
 gzipped, and `KERN_TRACE_FILES` (20) of them are kept.
+
+Under `KERN_TRACE_DIR` the model's runtime records every kernel (`kern.trace`)
+and `tell` hands this module its runtime: each step then tells it the
+lengths of the positions this rank holds, summed, the step's `kv`. The model
+tells each program it enqueues its own share; a decode graph vLLM replays
+takes what the step's metadata told.
 """
 import atexit
 import functools
@@ -70,8 +77,27 @@ def _log() -> logging.Logger | None:
     return log
 
 
+_told = None
+
+
+def tell(rt) -> None:
+    """Tell `rt` every step's context from now on."""
+    global _told
+    _told = rt.tell_kv
+
+
+def held(meta):
+    """Per row on the CPU, the positions this rank holds: vLLM's bound on
+    its DCP-local lengths under decode context parallelism; `None` when vLLM
+    gives no bound."""
+    return meta.seq_lens_cpu_upper_bound if meta.dcp_local_seq_lens is None \
+        else meta.dcp_local_seq_lens_cpu_upper_bound
+
+
 def step(meta):
     """Records one step; padded rows (seq len 0) are left out."""
+    if _told is not None and (lens := held(meta)) is not None:
+        _told(int(lens.sum()))
     log = _log()
     if log is None or meta.seq_lens_cpu_upper_bound is None:
         return
