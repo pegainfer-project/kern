@@ -86,7 +86,7 @@ def tell(rt) -> None:
     _told = rt.tell_kv
 
 
-def held(meta):
+def held_cpu(meta):
     """Per row on the CPU, the positions this rank holds: vLLM's bound on
     its DCP-local lengths under decode context parallelism; `None` when vLLM
     gives no bound."""
@@ -96,7 +96,7 @@ def held(meta):
 
 def step(meta):
     """Records one step; padded rows (seq len 0) are left out."""
-    if _told is not None and (lens := held(meta)) is not None:
+    if _told is not None and (lens := held_cpu(meta)) is not None:
         _told(int(lens.sum()))
     log = _log()
     if log is None or meta.seq_lens_cpu_upper_bound is None:

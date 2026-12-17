@@ -435,7 +435,35 @@ touch /var/kern-trace/dp=0/rotate    # close the files being written, to read th
 
 `KERN_TRACE` (one JSON line per step, above) is independent of it and stays
 the light way to a workload. The Parquet trace is the one with the kernels'
-GPU time and the gaps between steps.
+GPU time and the gaps between steps. `kern workload` reads either: a
+hosted trace's `head` steps, a program without a batch, are counted and
+not priced.
+
+**Measured** (2026-12-17, one RTX PRO 6000 Blackwell, `sm_120a`, driver
+580.178 / CUDA 13.0, vLLM 0.34.0, libcupti 13.4.92 first on the path). The
+manifest is a toy written for the plugin's contract: one attention layer
+and one state layer over vLLM's pages, three kernels, no model. vLLM 0.35
+and main no longer have `FullAttentionSpec`, which `kern_vllm` imports.
+`cudagraph_mode: NONE`, one request of 5 prompt tokens and 20 out, then 8
+concurrent of 10 to 80 prompt tokens and 32 out each, with `KERN_TRACE` on
+as well:
+
+- The tracer started in `register()`: `kern.hes` true, no record dropped,
+  files under `dp=0/date=…/rank=0`. Started with the image's libcupti 13.0
+  instead, the server did not come up, and said why at model load.
+- 159 steps: 7 `prefill`, 57 `decode`, 95 `head`. Every `prefill` and
+  `decode` step has its `kv`, no `head` step has one: the first request is
+  a `prefill` at 5, then `decode` at 6, 7, …, 24, and the eight run as
+  `decode` steps of 8 rows, `kv` 8 more every step.
+- Grouped by vLLM step, the `kv` of its programs adds up to the sum of
+  the `KERN_TRACE` line of the same step in all 61 steps that ran a
+  program (the profile run before the cache exists runs none).
+- `kern workload` turns the steps file into 18 scenarios, contexts
+  included.
+
+The decode graph is not measured: under `FULL_DECODE_ONLY` the capture
+stops at `cuGraphGetId`, which driver 580 does not export and the runtime
+calls to name a capture's graph while tracing.
 
 ## Results
 

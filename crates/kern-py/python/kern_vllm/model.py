@@ -72,7 +72,7 @@ from vllm.v1.kv_cache_interface import FullAttentionSpec, MLAAttentionSpec
 
 from kern_vllm.backend import KernAttentionBackend, KernMLABackend, KernStateBackend
 from kern_vllm.batch import prefill_seqs, runs
-from kern_vllm.trace import held, tell
+from kern_vllm.trace import held_cpu, tell
 
 logger = init_logger(f"vllm.{__name__}")
 INPUTS = ("token_ids", "positions", "slot_mapping", "seq_lens", "cu_seqlens_q", "block_table")
@@ -337,7 +337,7 @@ class KernForCausalLM(nn.Module, IsHybrid, SupportsMRoPE):
             b["block_table"][:rows, :width].copy_(attn.block_table_tensor[r0:r1, :width])
         if self.line_table is not None:
             b[self.line_table][:, :rows].copy_(lines[:, r0:r1])
-        if self.traced and (lens := held(attn)) is not None:
+        if self.traced and (lens := held_cpu(attn)) is not None:
             self.rt.tell_kv(int(lens[r0:r1].sum()))
         self.rt.enqueue_after(program, {"tokens": k, "seqs": rows}, stream)
         self.out[t0:t1].copy_(b["hidden"][:k])
