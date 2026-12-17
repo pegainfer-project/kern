@@ -319,7 +319,7 @@ impl Runtime {
             modules: modules.into_iter().map(cubin::LoadedModule::into_raw).collect(),
             graphs: BTreeMap::new(),
             traced: BTreeMap::new(),
-            kv: std::sync::atomic::AtomicU64::new(crate::trace::NO_KV),
+            kv: Arc::new(std::sync::atomic::AtomicU64::new(crate::trace::NO_KV)),
             hosted: std::sync::Mutex::default(),
             eager: false,
             gpu,

@@ -597,7 +597,7 @@ impl Runtime {
     }
 
     fn take_kv(&self) -> Option<u64> {
-        Some(self.kv.swap(trace::NO_KV, Ordering::Relaxed)).filter(|&v| v != trace::NO_KV)
+        trace::take_kv(&self.kv)
     }
 
     /// Replay into the capture the compute stream is in, keeping per

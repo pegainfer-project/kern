@@ -27,7 +27,9 @@
 //! first CUDA context ([`trace_start`]), has the runtime keep them on disk
 //! ([`Runtime::record`]), and tells the tracer when it launches a CUDA
 //! graph it captured programs into ([`Runtime::captured`], [`HostGraph`]);
-//! `kern.trace` does the last over torch's graphs.
+//! `kern.trace` does the last over torch's graphs. The context a step ran
+//! over, which the host writes through a region, it tells as well
+//! ([`Runtime::tell_kv`]).
 
 mod record;
 
@@ -219,6 +221,13 @@ impl Runtime {
     /// call it as the capture ends.
     fn captured(&self, graph: u64) -> PyResult<Option<HostGraph>> {
         Ok(self.rt.captured(graph).map_err(runtime_err)?.map(|graph| HostGraph { graph }))
+    }
+
+    /// The sum of the `seq_len` fill written for the next program enqueued,
+    /// or the next launch of a graph `captured` returned, which the trace
+    /// keeps as that step's `kv`. Nothing while not recording.
+    fn tell_kv(&self, rows: u64) {
+        self.rt.tell_kv(rows)
     }
 }
 

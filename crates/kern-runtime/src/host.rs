@@ -37,8 +37,18 @@
 //! capture whose end the host never reports (another library's, or one
 //! that failed) leaves its programs untaken, and the next graph, which
 //! holds none of them, must not launch as them.
+//!
+//! A step's context is the sum of the `seq_len` fill its sequences read,
+//! which the runtime learns as it writes the input. A host writes it
+//! through [`Runtime::region`], so it tells the runtime the sum itself
+//! ([`Runtime::tell_kv`]), on the host's side of the stream: before each
+//! program it enqueues and before each launch of a graph it captured,
+//! whose first program takes it. What it tells during a capture is the
+//! capture's batch, which no launch of the graph runs over, so the
+//! capture drops it.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cudarc::driver::sys;
@@ -62,15 +72,20 @@ pub struct HostRegion {
 /// order they were enqueued: what a launch of that graph issues. Never
 /// empty.
 #[derive(Debug, Clone)]
-pub struct HostGraph(Vec<trace::Issue>);
+pub struct HostGraph {
+    programs: Vec<trace::Issue>,
+    /// The runtime's context told for its next issue.
+    kv: Arc<AtomicU64>,
+}
 
 impl HostGraph {
     /// Tags the calling thread and registers one issue per program, so the
     /// launch of the graph the host makes next on it is theirs, until
-    /// [`HostGraph::launched`] on the same thread. A launch that never
+    /// [`HostGraph::launched`] on the same thread. The first program takes
+    /// the context the host told since the last issue. A launch that never
     /// reached `launched` is ended first.
     pub fn launching(&self) -> Result<()> {
-        trace::host_launch(self.0.clone())
+        trace::host_launch(told(&self.programs, trace::take_kv(&self.kv)))
     }
 
     /// Ends what `launching` began on this thread; nothing when it began
@@ -102,9 +117,18 @@ impl Hosted {
     }
 
     /// The programs kept for `graph`, once; another graph's stay.
-    fn take(&mut self, graph: u32) -> Option<HostGraph> {
-        (self.graph == graph && !self.programs.is_empty()).then(|| HostGraph(std::mem::take(&mut self.programs)))
+    fn take(&mut self, graph: u32) -> Option<Vec<trace::Issue>> {
+        (self.graph == graph && !self.programs.is_empty()).then(|| std::mem::take(&mut self.programs))
     }
+}
+
+/// One launch's issues: the graph's programs, the first over `kv`.
+fn told(programs: &[trace::Issue], kv: Option<u64>) -> Vec<trace::Issue> {
+    let mut issues = programs.to_vec();
+    if let Some(first) = issues.first_mut() {
+        first.kv = kv;
+    }
+    issues
 }
 
 /// A graph's id: CUDA numbers the graphs of a process.
@@ -124,6 +148,7 @@ impl Runtime {
         vars: Vec<(String, u64)>,
         kernels: BTreeMap<u32, u32>,
     ) -> Result<()> {
+        trace::take_kv(&self.kv);
         let program =
             trace::Issue { program: program.to_string(), vars, graph: true, kv: None, kernels: Arc::new(kernels) };
         self.hosted.lock().unwrap_or_else(|e| e.into_inner()).keep(capture, graph_id(graph)?, program);
@@ -136,9 +161,20 @@ impl Runtime {
     /// which must be alive: call it as the capture ends.
     pub fn captured(&self, graph: u64) -> Result<Option<HostGraph>> {
         let mut kept = self.hosted.lock().unwrap_or_else(|e| e.into_inner());
-        match kept.programs.is_empty() {
-            true => Ok(None),
-            false => Ok(kept.take(graph_id(graph as sys::CUgraph)?)),
+        if kept.programs.is_empty() {
+            return Ok(None);
+        }
+        let programs = kept.take(graph_id(graph as sys::CUgraph)?);
+        Ok(programs.map(|programs| HostGraph { programs, kv: self.kv.clone() }))
+    }
+
+    /// Tell the tracer the context of the next issue, enqueued or a launch
+    /// of a graph the host captured: the sum of the `seq_len` fill the host
+    /// wrote through [`Runtime::region`] for it, which the runtime does not
+    /// see. Nothing while the tracer is off.
+    pub fn tell_kv(&self, rows: u64) {
+        if trace::on() {
+            self.kv.store(rows, Ordering::Relaxed);
         }
     }
 
@@ -234,8 +270,8 @@ mod tests {
         trace::Issue { program: name.into(), vars: Vec::new(), graph: true, kv: None, kernels: Arc::default() }
     }
 
-    fn names(g: Option<HostGraph>) -> Option<Vec<String>> {
-        g.map(|g| g.0.into_iter().map(|i| i.program).collect())
+    fn names(g: Option<Vec<trace::Issue>>) -> Option<Vec<String>> {
+        g.map(|g| g.into_iter().map(|i| i.program).collect())
     }
 
     #[test]
@@ -255,5 +291,14 @@ mod tests {
         kept.keep(7, 3, program("decode"));
         kept.keep(8, 5, program("head"));
         assert_eq!((names(kept.take(3)), names(kept.take(5))), (None, Some(vec!["head".into()])));
+    }
+
+    #[test]
+    fn a_launch_puts_the_told_context_on_its_first_program_only() {
+        let graph = [program("decode"), program("head")];
+        let kvs = |issues: Vec<trace::Issue>| issues.into_iter().map(|i| i.kv).collect::<Vec<_>>();
+        assert_eq!(kvs(told(&graph, Some(4096))), vec![Some(4096), None]);
+        assert_eq!(kvs(told(&graph, None)), vec![None, None]);
+        assert_eq!(kvs(told(&[], Some(1))), Vec::<Option<u64>>::new());
     }
 }

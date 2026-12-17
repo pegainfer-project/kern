@@ -29,7 +29,9 @@ named by the manifest call that launched it, in the files kern-serve's
 process's first CUDA context, where the tracer has to start. SGLang logs a
 plugin's error and serves on, so the class is registered first and asks for
 the tracer again before it loads: one that cannot start stops the server,
-with its reason.
+with its reason. A step the model enqueues keeps its rows' summed lengths
+as `kv`, from SGLang's lengths on the CPU; a decode graph SGLang replays
+never calls the model, so its steps have none.
 """
 import os
 

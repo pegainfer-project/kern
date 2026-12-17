@@ -83,6 +83,11 @@ const KIND: cupti::CUpti_ExternalCorrelationKind =
 
 pub(crate) const NO_KV: u64 = u64::MAX;
 
+/// What `kv` holds, emptying it: the next issue's context, once.
+pub(crate) fn take_kv(kv: &AtomicU64) -> Option<u64> {
+    Some(kv.swap(NO_KV, Ordering::Relaxed)).filter(|&v| v != NO_KV)
+}
+
 static ON: AtomicBool = AtomicBool::new(false);
 static SUBSCRIBER: AtomicPtr<cupti::CUpti_Subscriber_st> = AtomicPtr::new(std::ptr::null_mut());
 static DROPPED: AtomicU64 = AtomicU64::new(0);
