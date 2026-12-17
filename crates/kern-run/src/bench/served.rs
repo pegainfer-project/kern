@@ -12,7 +12,10 @@
 //! the summed lengths less the call's own rows are its sequences' context.
 //! The trace keeps only the sums, so a call's sequences are taken to be
 //! equally deep and, where rows are as fed, equally fed. A step of a
-//! program the manifest does not have is another manifest's, and refused.
+//! program without a batch (what runs once, inside loading, or by name
+//! like a hosted manifest's `head`) is counted and not priced. A step of
+//! a program the manifest does not have is another manifest's, and
+//! refused.
 //!
 //! Steps are bucketed as the server's own metrics label them: program,
 //! shape, context rounded up to a power of two. A scenario is then one
@@ -89,14 +92,14 @@ struct Call {
     context: u64,
 }
 
-/// A step read back through the protocol; `None` for a program no caller
-/// drives (what runs once after load, or inside it). Rows as fed to
-/// several sequences are split evenly, to the nearest row the manifest's
-/// bound allows.
+/// A step read back through the protocol; `None` for a program without a
+/// batch (what runs once after load, inside it, or by name). Rows as fed
+/// to several sequences are split evenly, to the nearest row the
+/// manifest's bound allows.
 fn call(p: &Protocol, s: &Step) -> Result<Option<Call>> {
     let Some(f) = p.forwards.iter().find(|f| f.name == s.program) else {
         ensure!(
-            p.once.contains(&s.program) || p.derive.contains(&s.program),
+            [&p.once, &p.derive, &p.others].iter().any(|names| names.contains(&s.program)),
             "a `{}` step, and the manifest has no program of that name: the trace is not this manifest's",
             s.program
         );
@@ -154,7 +157,7 @@ pub struct Bucket {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Served {
     pub buckets: Vec<Bucket>,
-    /// Steps of programs no caller drives.
+    /// Steps of programs without a batch, which bench does not price.
     pub other: u64,
 }
 
@@ -419,7 +422,7 @@ pub fn run(o: ServedOpts, path: &Path) -> Result<()> {
     say(
         "trace",
         format!(
-            "{} steps · {} file{} · {:.1} s of step time · {} from programs no caller drives{}",
+            "{} steps · {} file{} · {:.1} s of step time · {} from programs without a batch{}",
             trace.steps.len(),
             trace.files,
             if trace.files == 1 { "" } else { "s" },
