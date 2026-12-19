@@ -16,7 +16,7 @@
 //! manifest  = "examples/x.json"        # B: the manifest under work
 //! reference = "ref/x.json"             # A: a copy you trust (kern test)
 //! kernels   = "kernels-x"              # one dir, both versions, by sha
-//! weights   = ["/weights/x.safetensors"]  # checkpoint dirs / .safetensors files
+//! weights   = ["/weights/x.safetensors"]  # checkpoint dirs, .safetensors or .gguf files
 //! tokenizer = "/weights/tokenizer.json"  # kern run; kern test only with a prompt
 //!
 //! [kernels]                            # kern kernels

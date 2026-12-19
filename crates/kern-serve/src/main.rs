@@ -23,7 +23,7 @@ struct Cli {
     /// registry refs needs none
     #[arg(long)]
     kernels: Option<PathBuf>,
-    /// Checkpoint directories or .safetensors files, one flag each (a
+    /// Checkpoint directories, .safetensors or .gguf files, one flag each (a
     /// manifest with a topology may write `{ep}` / `{tp}` and `*` for the
     /// rank's shard)
     #[arg(long, required = true)]

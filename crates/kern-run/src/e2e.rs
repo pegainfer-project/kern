@@ -96,7 +96,7 @@ struct Load {
     /// Directories of the manifest's cubins (repeatable)
     #[arg(long)]
     kernels: Vec<PathBuf>,
-    /// Checkpoint directories or .safetensors files
+    /// Checkpoint directories, .safetensors or .gguf files
     #[arg(long, required = true)]
     weights: Vec<String>,
     /// CUDA device ordinals, one per rank (a single one starts the ranks there)

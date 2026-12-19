@@ -16,7 +16,7 @@ capacity = 4096
 manifest = "artifacts/candidate/manifest.json"
 reference = "artifacts/reference/manifest.json"
 kernels = "artifacts/kernels"
-weights = ["artifacts/checkpoint"]   # HF snapshot dir(s) or .safetensors files
+weights = ["artifacts/checkpoint"]   # HF snapshot dir(s), .safetensors or .gguf files
 tokenizer = "artifacts/tokenizer.json"   # optional: defaults to the checkpoint's tokenizer.json
 
 [kernels]
@@ -53,7 +53,7 @@ chunk = 512
 | `manifest` | All target-based commands | Candidate or runnable manifest |
 | `reference` | `kern test` | Trusted A-side manifest |
 | `kernels` | Run, test, bench, kernels | Directory containing device modules |
-| `weights` | Run, test, bench | One or more Safetensors files |
+| `weights` | Run, test, bench | Checkpoint directories (every `.safetensors` in each), Safetensors files or GGUF files; a GGUF file is always named itself |
 | `tokenizer` | Run; test with a prompt | Hugging Face tokenizer JSON; defaults to `tokenizer.json` in the first weights directory, whose `generation_config.json` also supplies the stop tokens |
 
 Target names have no built-in meaning. If the config contains exactly one

@@ -3,8 +3,9 @@
 `kern run` performs greedy generation for one sequence. A complete artifact is
 required: a verified manifest, every referenced kernel module, and the weights.
 A checkpoint directory also supplies the tokenizer (`tokenizer.json`) and the
-stop tokens (`generation_config.json`); a bare `.safetensors` file needs
-`tokenizer` in the target and `--stop-tokens`.
+stop tokens (`generation_config.json`); a bare `.safetensors` or `.gguf` file
+needs `tokenizer` in the target and `--stop-tokens`, since the tokenizer a
+GGUF file carries in its metadata is not read.
 
 ## Define a local target
 
@@ -17,7 +18,7 @@ gpu = 0
 [targets."qwen3.8-27b"]
 manifest = "kern-qwen38/manifests/qwen3.8-27b.json"   # hf download Pegainfer/kern-qwen38-sm103 --local-dir kern-qwen38
 kernels = "kern-qwen38/cubins"
-weights = ["<your_qwen38_checkpoint_path>"]           # HF checkpoint dir(s) or .safetensors files
+weights = ["<your_qwen38_checkpoint_path>"]           # HF checkpoint dir(s), .safetensors or .gguf files
 tokenizer = "<your_qwen38_checkpoint_path>/tokenizer.json"   # optional: defaults to the checkpoint's
 
 [run]

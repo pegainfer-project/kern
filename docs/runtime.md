@@ -208,15 +208,30 @@ tray04 4×GB300 实测（2026-09-02）：EP4 每 rank 64 token **227 µs/层**
 **逐字节一致**；EP1 对 host 参考 max |err| 0.015、相对 RMS 1.7e-3，
 917504 个元素无一超 5%+0.05。
 
-**权重来源（`Tensors`）**：`load_weights` 只认一个 trait——按名字给出张量的
-dtype、shape 和字节（`Blob`：本进程内存的一个切片、一个文件的一段，或本 context
-能读的设备地址，比如另一个进程的分配经 `Runtime::map` 映射进来）。`plan` 是纯
-函数，把一个 buffer 的 `bind` 段变成一列拷贝并核对铺满；shell 按 `Blob` 的形态选
-拷贝：设备地址 device-to-device，host / 文件字节经 pinned staging 上卡（下），
-host placement 的 buffer 反过来，host / 文件字节 CPU 读进去、设备字节 DtoH。
-runtime 内的实现是 `Safetensors`（shard 只读 header，`open` 拿文件、`parse` 拿
-内存里的字节，同名张量出现在两份 shard 里就拒绝）；权重缓存、对象存储是 caller
-侧的实现，自己实现 `Tensors`。
+**Weight sources (`Tensors`).** `load_weights` takes a `Tensors`: a
+checkpoint's artifacts with their headers parsed and every tensor name
+indexed, answering a name with the tensor's dtype, shape and bytes (a `Blob`:
+a slice of this process's memory or a span of a file). An artifact is a
+safetensors file or a GGUF file, told apart by how it opens, and one
+checkpoint may hold both; `open` takes paths, `parse` takes bytes already in
+memory, and a name that appears in two artifacts is refused. `plan` is the
+pure part: it turns one buffer's `bind` segments into copies and checks that
+they tile the buffer, so the shell has nothing left to decide. Host and file
+bytes reach the device through pinned staging (below); a host-placed buffer
+is filled from the same plan on the CPU.
+
+A GGUF file differs from a safetensors one in two ways the reader absorbs.
+Its dimensions are stored innermost axis first and padded with ones, so a
+`[rows, cols]` matrix arrives as `[cols, rows, 1, 1]`; shapes leave the
+reader row-major. And most of its tensor types are block-quantized (Q4_K,
+IQ3_S, …): a row of values is a row of fixed-size records holding scales and
+codes. Those are sized, so the file opens and its other tensors bind, but
+binding one is refused by name. Record sizes repeat across encodings (a
+256-value block is 144 bytes in Q4_0, Q4_K, IQ4_NL and NVFP4), so bytes alone
+cannot say that a kernel is reading the encoding it was written for; a bind
+needs to name the encoding before a packed tensor can reach a kernel. A GGUF
+file is always named itself, never by its directory: a directory of them is
+as often a model, its draft and its projector, which reuse tensor names.
 
 文件不 mmap 而是 `pread`：mmap 后 memcpy 每页付一次缺页，缺页在 mm 的锁上串行，
 读者再多也没用；`pread` 是 page cache 自己的拷贝，随读者数线性涨（GB300 读 Ceph

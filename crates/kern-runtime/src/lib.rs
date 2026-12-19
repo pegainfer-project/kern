@@ -3,7 +3,7 @@
 //! The runtime knows nothing about models. It loads a verified manifest,
 //! resolves each declared kernel against the cubins in a directory, allocates
 //! every buffer/state, assembles weight buffers out of a checkpoint's
-//! [`Safetensors`] shards, and replays the program's call list. The only kernels it understands
+//! [`Tensors`] shards, and replays the program's call list. The only kernels it understands
 //! natively are `extern:` ops (currently `extern:cublaslt_bf16_tn`).
 //!
 //! Names stop at load time: device pointers are static once buffers, states
@@ -36,6 +36,7 @@ mod derive;
 mod device;
 mod error;
 mod exec;
+mod gguf;
 mod harness;
 mod host;
 mod host_weights;
@@ -73,7 +74,7 @@ use nccl::NcclId;
 use peers::PeerSlot;
 pub use peers::{connect_local, Offer};
 pub use push::{MappedPool, PoolHandle, Rows, Span, Split};
-pub use weights::{Blob, Safetensors, Tensor};
+pub use weights::{Blob, Tensor, Tensors};
 
 /// The CUDA API this binary binds (`13000` is 13.0): fixed by the `cudarc`
 /// feature at build time, so a driver older than it fails to load the

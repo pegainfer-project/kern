@@ -17,7 +17,7 @@ pub enum Error {
     KernelArtifact(String),
 
     /// The weight artifact doesn't satisfy the manifest: unparseable
-    /// safetensors, missing tensor, or byte-size mismatch. Re-export the
+    /// safetensors or GGUF, missing tensor, or byte-size mismatch. Re-export the
     /// weights for this manifest.
     #[error("weight artifact: {0}")]
     WeightArtifact(String),

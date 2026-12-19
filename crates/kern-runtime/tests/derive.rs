@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use half::bf16;
 use kern_manifest::types::BufferKind;
 use kern_manifest::Verified;
-use kern_runtime::{Capacity, Runtime, Safetensors};
+use kern_runtime::{Capacity, Runtime, Tensors};
 
 const N: usize = 16;
 
@@ -74,7 +74,7 @@ fn sources_derive_through_one_window_and_are_gone_after() {
         tensor(|r, c| (r + c * 5) as f32 % 11.0 - 5.0),
     );
     let data = checkpoint(&[("eye", &eye), ("a", &a), ("b", &b)]);
-    let tensors = Safetensors::parse(&[&data]).unwrap();
+    let tensors = Tensors::parse(&[&data]).unwrap();
     rt.load_weights(&tensors).unwrap();
     assert_eq!(sources(&rt), Vec::<String>::new());
     assert!(rt.load_weights(&tensors).is_err());

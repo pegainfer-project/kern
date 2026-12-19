@@ -24,7 +24,7 @@ use crate::derive::Derivation;
 use crate::device::{alloc, alloc_host, alloc_uninit, alloc_vmm, copy_1d, copy_2d, record, DeviceBuf, Pinned, Space};
 use crate::error::{bail, cuda_check};
 use crate::peers::PeerSlot;
-use crate::weights::Safetensors;
+use crate::weights::Tensors;
 use crate::{compile, cubin, derive, weights, Budget, Capacity, Error, Result, Runtime, Topology, HEADROOM};
 use kern_pool::{page_unit, Pool};
 
@@ -338,12 +338,12 @@ impl Runtime {
 
     /// Assemble every `weight` buffer from the checkpoint tensors its
     /// `bind` names, each segment one copy straight out of the
-    /// [`Safetensors`] shards.
+    /// [`Tensors`] shards.
     ///
     /// Then the derive programs run, call by call, over the `source`
     /// tensors (see `derive`): a runtime with derive programs loads its
     /// weights once, since the sources are gone after.
-    pub fn load_weights(&mut self, tensors: &Safetensors<'_>) -> Result<()> {
+    pub fn load_weights(&mut self, tensors: &Tensors<'_>) -> Result<()> {
         if self.host_weights_ready && self.buffers.values().any(|b| b.host_weight().is_some()) {
             bail!(Api, "host weights are an immutable snapshot; use a new runtime and scope to reload");
         }
@@ -630,7 +630,7 @@ fn gather(c: &weights::Copy, lo: u64, hi: u64, out: &mut [u8]) -> Result<()> {
 impl Runtime {
     /// Sources' tensors into their staging windows, landed when this
     /// returns. Returns their bytes.
-    pub(crate) fn fill_sources(&self, names: &[String], tensors: &Safetensors<'_>, stage: &Lanes) -> Result<u64> {
+    pub(crate) fn fill_sources(&self, names: &[String], tensors: &Tensors<'_>, stage: &Lanes) -> Result<u64> {
         let mut planned = Vec::new();
         for n in names {
             let dst = &self.buffers[n];

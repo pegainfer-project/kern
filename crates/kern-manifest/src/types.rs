@@ -479,7 +479,7 @@ impl Placement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Segment {
-    /// Tensor name in the safetensors header, e.g. `"model.layers.0.self_attn.q_proj.weight"`.
+    /// Tensor name in the checkpoint's header, e.g. `"model.layers.0.self_attn.q_proj.weight"`.
     pub tensor: TensorSource,
     /// Half-open row range `[from, to)` of the tensor's first axis, fixed or selected by a declared rank group; the whole axis when absent, e.g. `[0, 1024]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
