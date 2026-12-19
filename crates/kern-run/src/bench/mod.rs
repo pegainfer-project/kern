@@ -65,7 +65,7 @@ pub struct BenchOpts {
     /// sha256 across all of them (file names are labels)
     #[arg(long)]
     kernels: Vec<PathBuf>,
-    /// Checkpoint directories or .safetensors files, tensors bound by name
+    /// Checkpoint directories, .safetensors or .gguf files, tensors bound by name
     /// across all of them
     #[arg(long)]
     weights: Vec<String>,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use half::bf16;
 use kern_manifest::Verified;
-use kern_runtime::{Capacity, HostWeights, Runtime, Safetensors};
+use kern_runtime::{Capacity, HostWeights, Runtime, Tensors};
 
 fn checkpoint() -> Vec<u8> {
     let mut header = serde_json::json!({
@@ -54,7 +54,7 @@ fn mapped_weight_rectangle_replay_shared_scope_and_guards() {
     assert!(first.run("probe", &vars).is_err());
     assert!(first.capture("probe", &vars).is_err());
     let data = checkpoint();
-    let tensors = Safetensors::parse(&[&data]).unwrap();
+    let tensors = Tensors::parse(&[&data]).unwrap();
     first.load_weights(&tensors).unwrap();
     second.load_weights(&tensors).unwrap();
     assert!(first.load_weights(&tensors).is_err());

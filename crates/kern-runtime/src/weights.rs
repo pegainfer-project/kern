@@ -1,7 +1,7 @@
 //! Assembling weight buffers out of checkpoint tensors. A weight buffer's
 //! `bind` lists the tensors (or rectangles of them) that make it up, laid
-//! end to end. The tensors come from [`Safetensors`] shards, as files or
-//! as bytes in this process's memory. [`plan`] is the pure part: it turns
+//! end to end. [`Tensors`] is where they come from: safetensors or GGUF
+//! artifacts, as files or as bytes in this process's memory. [`plan`] is the pure part: it turns
 //! one buffer's segments into byte copies and checks that they tile the
 //! buffer exactly, so the shell that runs them has nothing left to decide.
 
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use kern_manifest::types::{Buffer, DType, Ranges, TensorSource};
 
 use crate::error::{bail, Error, Result};
+use crate::gguf;
 
 /// Bytes a copy can read: a slice of this process's memory or a span of a
 /// file. A file's bytes are read as they are copied, not mapped: a
@@ -79,13 +80,14 @@ pub struct Tensor<'a> {
     pub data: Blob<'a>,
 }
 
-/// Safetensors artifacts (a model's shards, a draft's next to them) with
-/// their headers parsed and every tensor name indexed. Only headers are
-/// read; a tensor's bytes are a span of the artifact it is in, a file
-/// ([`Safetensors::open`]) or bytes already in memory
-/// ([`Safetensors::parse`]). A name that appears in more than one
-/// artifact is ambiguous and refused.
-pub struct Safetensors<'a> {
+/// The tensors of a checkpoint's artifacts (a model's shards, a draft's
+/// next to them): their headers parsed and every tensor name indexed. An artifact
+/// is a safetensors file or a GGUF file, told apart by how it opens, and
+/// one checkpoint may hold both. Only headers are read; a tensor's bytes
+/// are a span of the artifact it is in, a file ([`Tensors::open`]) or
+/// bytes already in memory ([`Tensors::parse`]). A name that appears
+/// in more than one artifact is ambiguous and refused.
+pub struct Tensors<'a> {
     sources: Vec<(Source<'a>, u64)>,
     tensors: BTreeMap<String, (usize, Info)>,
 }
@@ -96,14 +98,14 @@ enum Source<'a> {
 }
 
 /// A tensor as the header declares it: offsets are into the data section.
-struct Info {
-    dtype: String,
-    shape: Vec<u64>,
-    at: u64,
-    end: u64,
+pub(crate) struct Info {
+    pub(crate) dtype: String,
+    pub(crate) shape: Vec<u64>,
+    pub(crate) at: u64,
+    pub(crate) end: u64,
 }
 
-impl<'a> Safetensors<'a> {
+impl<'a> Tensors<'a> {
     pub fn parse(blobs: &[&'a [u8]]) -> Result<Self> {
         let sources = blobs
             .iter()
@@ -120,7 +122,10 @@ impl<'a> Safetensors<'a> {
     }
 
     /// Every path is one artifact, or a directory standing for every
-    /// `.safetensors` in it (a checkpoint's shards) in name order.
+    /// `.safetensors` in it (a checkpoint's shards) in name order. A GGUF
+    /// file is always named itself, each shard of a split one too: a
+    /// directory of them is as often a model, its draft and its
+    /// projector, which reuse tensor names.
     pub fn open(paths: &[impl AsRef<Path>]) -> Result<Self> {
         let files = paths.iter().map(|p| shards(p.as_ref())).collect::<Result<Vec<_>>>()?;
         let sources = files
@@ -179,11 +184,17 @@ impl Error {
     }
 }
 
-/// The header of a safetensors artifact `len` bytes long, read through
-/// `read` (bytes at an offset, `None` past the end): where its data
-/// section starts, and every tensor in it with its offsets checked
-/// against the section.
+/// The header of an artifact `len` bytes long, read through `read` (bytes
+/// at an offset, `None` past the end): where its data section starts, and
+/// every tensor in it with its offsets checked against the section. An
+/// artifact that opens with the GGUF magic is a GGUF file; anything else
+/// is read as safetensors, which opens with its header's length and
+/// would need a header of 1,179,993,927 bytes to open the same way.
 fn header(read: impl Fn(usize, &mut [u8]) -> Option<()>, len: usize) -> Result<(u64, BTreeMap<String, Info>)> {
+    let mut magic = [0u8; 4];
+    if read(0, &mut magic).is_some() && magic == gguf::MAGIC {
+        return gguf::header(read, len);
+    }
     let bad = |what: &str| Error::WeightArtifact(format!("unparseable safetensors: {what}"));
     let mut n = [0u8; 8];
     read(0, &mut n).ok_or_else(|| bad("no header length"))?;
@@ -212,7 +223,34 @@ fn header(read: impl Fn(usize, &mut [u8]) -> Option<()>, len: usize) -> Result<(
     Ok((data, tensors))
 }
 
-impl Safetensors<'_> {
+impl Tensors<'_> {
+    /// What identifies these artifacts without reading a tensor: a
+    /// SHA-256 over each one's length and header (every tensor's dtype,
+    /// shape and offset), in the order they were given. Two checkpoints
+    /// with the same tensors laid out the same way but different values
+    /// are told apart by nothing cheaper.
+    pub fn digest(&self) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for (source, data) in &self.sources {
+            let mut header = vec![0u8; *data as usize];
+            let len = match source {
+                Source::Bytes(b) => {
+                    header.copy_from_slice(&b[..*data as usize]);
+                    b.len() as u64
+                }
+                Source::File(file) => {
+                    let io = |e: std::io::Error| Error::WeightArtifact(format!("reading a checkpoint header: {e}"));
+                    file.read_exact_at(&mut header, 0).map_err(io)?;
+                    file.metadata().map_err(io)?.len()
+                }
+            };
+            h.update(len.to_le_bytes());
+            h.update(&header);
+        }
+        Ok(h.finalize().into())
+    }
+
     /// Look up one tensor by name. Fails, naming the tensor, if it is
     /// missing or its dtype has no manifest equivalent; the bytes are
     /// the whole tensor, row-major.
@@ -232,8 +270,9 @@ impl Safetensors<'_> {
     }
 }
 
-/// The manifest dtype a safetensors dtype name (`BF16`, `F8_E4M3`, …)
-/// stands for; `None` for one the manifest has no word for.
+/// The manifest dtype a checkpoint's dtype name (`BF16`, `F8_E4M3`, …)
+/// stands for, safetensors and GGUF spelling the ones they share alike;
+/// `None` for one the manifest has no word for.
 fn dtype_named(name: &str) -> Option<DType> {
     Some(match name {
         "BF16" => DType::Bf16,

@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use kern_manifest::types::DType;
 use kern_manifest::Verified;
-use kern_runtime::{trace, GroupRank, HostRegion, Offer, Safetensors, Topology};
+use kern_runtime::{trace, GroupRank, HostRegion, Offer, Tensors, Topology};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -89,7 +89,7 @@ fn load(
     topology: Option<&Topology>,
 ) -> kern_runtime::Result<Loaded> {
     let mut rt = kern_runtime::Runtime::load(m, kernels.as_slice(), gpu, None, topology)?;
-    rt.load_weights(&Safetensors::open(weights)?)?;
+    rt.load_weights(&Tensors::open(weights)?)?;
     Ok(Loaded(rt))
 }
 

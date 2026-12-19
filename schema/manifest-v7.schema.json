@@ -1976,7 +1976,7 @@
         },
         "tensor": {
           "$ref": "#/$defs/TensorSource",
-          "description": "Tensor name in the safetensors header, e.g. `\"model.layers.0.self_attn.q_proj.weight\"`."
+          "description": "Tensor name in the checkpoint's header, e.g. `\"model.layers.0.self_attn.q_proj.weight\"`."
         }
       },
       "required": [

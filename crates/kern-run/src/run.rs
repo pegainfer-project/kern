@@ -37,7 +37,7 @@ pub(super) struct SequenceOpts {
     #[arg(long)]
     kernels: Vec<PathBuf>,
 
-    /// Checkpoint directories or .safetensors files, tensors bound by name
+    /// Checkpoint directories, .safetensors or .gguf files, tensors bound by name
     /// across all of them
     #[arg(long)]
     weights: Vec<String>,

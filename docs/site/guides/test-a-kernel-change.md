@@ -15,7 +15,7 @@ long real conversations.
 reference = "artifacts/reference/manifest.json"
 manifest = "artifacts/candidate/manifest.json"
 kernels = "artifacts/kernels"
-weights = ["artifacts/checkpoint"]   # HF snapshot dir(s) or .safetensors files
+weights = ["artifacts/checkpoint"]   # HF snapshot dir(s), .safetensors or .gguf files
 
 [test]
 seed = 0x5eed

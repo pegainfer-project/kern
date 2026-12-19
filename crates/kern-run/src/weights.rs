@@ -1,13 +1,14 @@
 //! Where a target's weights are. A `--weights` entry is a checkpoint
-//! directory (every `*.safetensors` in it, in name order) or one
-//! `.safetensors` file; the tensors of every entry bind by name. A rank's
+//! directory (every `*.safetensors` in it, in name order), one
+//! `.safetensors` file or one `.gguf` file; the tensors of every entry
+//! bind by name. A rank's
 //! shard of a tensor is the manifest's business (a bind selects rows,
 //! columns or tensors by rank), never a per-rank file.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
-use kern_runtime::{Runtime, Safetensors};
+use kern_runtime::{Runtime, Tensors};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Weights(Vec<PathBuf>);
@@ -28,30 +29,14 @@ impl Weights {
     }
 
     /// What identifies these weights to a pooled KV tier: a digest of
-    /// every file's size and safetensors header (every tensor's dtype,
-    /// shape and offset), in file order. Reads a few MB, never the
-    /// tensors; two checkpoints with the same tensors laid out the same
-    /// way but different values are told apart by nothing cheaper.
+    /// every file's size and header (every tensor's dtype, shape and
+    /// offset), in file order. Reads the headers, never the tensors.
     pub fn digest(&self) -> Result<[u8; 32]> {
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let mut h = Sha256::new();
-        for path in shard_files(&self.0)? {
-            let mut f = std::fs::File::open(&path).with_context(|| path.display().to_string())?;
-            let len = f.metadata()?.len();
-            let mut n = [0u8; 8];
-            f.read_exact(&mut n).with_context(|| format!("{}: no safetensors header", path.display()))?;
-            let mut header = vec![0u8; u64::from_le_bytes(n) as usize];
-            f.read_exact(&mut header).with_context(|| format!("{}: short safetensors header", path.display()))?;
-            h.update(len.to_le_bytes());
-            h.update(n);
-            h.update(&header);
-        }
-        Ok(h.finalize().into())
+        Ok(Tensors::open(&shard_files(&self.0)?)?.digest()?)
     }
 
     pub fn bind(&self, rt: &mut Runtime) -> Result<()> {
-        Ok(rt.load_weights(&Safetensors::open(&shard_files(&self.0)?)?)?)
+        Ok(rt.load_weights(&Tensors::open(&shard_files(&self.0)?)?)?)
     }
 }
 
@@ -61,8 +46,8 @@ impl std::fmt::Display for Weights {
     }
 }
 
-/// The safetensors files the entries name: a file itself, or every
-/// `*.safetensors` under a directory, in name order.
+/// The files the entries name: a file itself, or every `*.safetensors`
+/// under a directory, in name order.
 fn shard_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for p in paths {
@@ -83,7 +68,8 @@ fn shard_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 }
 
 fn checkpoint_dir(w: &Path) -> PathBuf {
-    let dir = if w.extension().is_some_and(|x| x == "safetensors") { w.parent().unwrap_or(Path::new(".")) } else { w };
+    let file = w.extension().is_some_and(|x| x == "safetensors" || x == "gguf");
+    let dir = if file { w.parent().unwrap_or(Path::new(".")) } else { w };
     if dir.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {
@@ -116,5 +102,6 @@ mod tests {
             (d("weights/Qwen3-4B"), d("weights/Qwen3-4B/model-00001.safetensors"), d("model.safetensors")),
             ("weights/Qwen3-4B".into(), "weights/Qwen3-4B".into(), PathBuf::from("."))
         );
+        assert_eq!((d("weights/toy/toy.gguf"), d("toy.gguf")), ("weights/toy".into(), PathBuf::from(".")));
     }
 }

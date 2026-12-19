@@ -19,10 +19,13 @@ so changing the bytes changes the artifact identity.
 
 ### Weights
 
-Weights are the model's own checkpoint: a Hugging Face snapshot directory or
-a set of Safetensors files, unmodified. Each weight buffer's `bind` lists the
-checkpoint tensors (or row / column rectangles of them) that fill it end to
-end, so fused projections are declared, not exported. Tables no checkpoint
+Weights are the model's own checkpoint: a Hugging Face snapshot directory, a
+set of Safetensors files or GGUF files, unmodified. Each weight buffer's
+`bind` lists the checkpoint tensors (or row / column rectangles of them) that
+fill it end to end, so fused projections are declared, not exported. A GGUF
+tensor binds when its type is one the manifest has a dtype for (F32, F16,
+BF16, I8, I32, I64, F8_E4M3); a block-quantized one (Q4_K, IQ3_S, …) is
+refused by name. Tables no checkpoint
 holds (rope caches, norm offsets) are `carry` buffers a `once` program
 computes after load. Where the checkpoint lives belongs in local
 configuration or command-line flags, not in the portable manifest.
