@@ -153,7 +153,9 @@ pub struct LogitStats {
     pub argmax_b: usize,
     /// A's top-1 − top-2: how far the argmax was from flipping on its own.
     pub margin_a: f64,
-    /// KL(A‖B) in nats; infinite when a side holds a NaN.
+    /// KL(A‖B) in nats. A slot both sides mask to -inf adds nothing;
+    /// infinite when only one side masks a slot, or when a row holds a NaN
+    /// or no distribution.
     pub kl: f64,
     /// How many of A's [`TOP`] most likely tokens are among B's.
     pub top: usize,
@@ -210,7 +212,12 @@ pub fn logit_stats(dt: DType, a: &[u8], b: &[u8]) -> LogitStats {
     let lse = |v: &[f64], m: f64| m + v.iter().map(|x| (x - m).exp()).sum::<f64>().ln();
     let mb = vb.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let (la, lb) = (lse(&va, top1), lse(&vb, mb));
-    let kl = va.iter().zip(&vb).map(|(x, y)| (x - la).exp() * ((x - la) - (y - lb))).sum::<f64>();
+    // Equal log-probabilities move nothing, -inf on both sides included, where
+    // the product is 0 · NaN. Raw logits would not do: equal ones under other
+    // normalizers are not equal probabilities, and a row that is -inf
+    // throughout has a NaN `la` and must read inf, not "moved nothing".
+    let term = |p: f64, q: f64| if p == q { 0.0 } else { p.exp() * (p - q) };
+    let kl = va.iter().zip(&vb).map(|(x, y)| term(x - la, y - lb)).sum::<f64>();
     LogitStats::from_parts(cmp, argmax_a, argmax_b, top1, top2, kl, top, rank_in_b)
 }
 

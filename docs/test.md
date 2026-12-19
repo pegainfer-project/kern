@@ -484,7 +484,9 @@ CPU 只拿事实：计数、ulp、区间、KL。host 的 `compare` / `changed_bl
    还说得通（c9 的求和序改写 Δ 0.156 = 1.25 ulp），到 DSv4.1 的 f32 logits
    上一次换核动 2.6 就是 1.7e7 ulp，阈值失去意义；而 logits 存成什么只是
    head 核的输出格式，流水线本身是 fp8 / bf16 的。KL 直接量"概率质量挪了
-   多少"，对整体平移不敏感。翻转不单独设 margin 规则：一行 KL 很小却翻了
+   多少"，对整体平移不敏感。A slot both sides mask to -inf adds nothing to the
+   KL; a slot only one side masks makes it infinite, as does a NaN or a row
+   that is -inf throughout. 翻转不单独设 margin 规则：一行 KL 很小却翻了
    argmax，只能是两个近乎并列的 token 换位（0.55/0.45 互换就要 KL 5e-3），
    算 **限内的平局**；KL 超过 `--logit-kl` 的翻转才是 **FAIL**（第一个真正
    的 FAIL 档）。早先"A 的 margin ≤ Δ 就算 near-tie"是拿 B 造成的偏差解释
