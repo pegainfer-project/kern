@@ -3,10 +3,11 @@
 //! with them), every operand kind, block-granular change detection on a
 //! length that is not a multiple of the block and on an operand off the
 //! 16-byte alignment, and logits rows from one column to a real
-//! vocabulary with a tie across the whole row, a NaN on either side and a
-//! signed zero. Counts and maxima must match exactly; the floating-point
-//! sums to rounding. The device counts reach kern-test's types through
-//! the same `cmp_of` / `logit_of` the real side uses.
+//! vocabulary with a tie across the whole row, a NaN on either side, a
+//! signed zero, and slots masked to -inf on both sides, on one side only
+//! and across the whole row. Counts and maxima must match exactly; the
+//! floating-point sums to rounding. The device counts reach kern-test's
+//! types through the same `cmp_of` / `logit_of` the real side uses.
 
 use kern_manifest::types::DType;
 use kern_manifest::values::from_f64;
@@ -16,18 +17,20 @@ use kern_runtime::{At, Capacity, HostWeights, Runtime};
 use kern_test::compare::{changed_blocks, compare, logit_stats, TOP};
 use kern_test::workload::Rng;
 
-const BYTES: usize = 4 * 129_280 * 5;
+/// Logits rows compared at once, one per kind.
+const ROWS: usize = 8;
+const BYTES: usize = 4 * 129_280 * ROWS;
 
 /// Two byte arrays, declared as the operands of a program that is never
 /// run (a manifest has to use every buffer).
 fn runtime() -> Runtime {
-    let cols = BYTES / 2 / 5;
+    let cols = BYTES / 2 / ROWS;
     let manifest = serde_json::json!({
         "schema_version": 7, "model": "device-compare-test", "vars": {}, "states": {},
         "buffers": {
-            "a": {"kind": "input", "dtype": "bf16", "shape": [5, cols]},
-            "b": {"kind": "input", "dtype": "bf16", "shape": [5, cols]},
-            "out": {"kind": "output", "dtype": "bf16", "shape": [5, 5]}
+            "a": {"kind": "input", "dtype": "bf16", "shape": [ROWS, cols]},
+            "b": {"kind": "input", "dtype": "bf16", "shape": [ROWS, cols]},
+            "out": {"kind": "output", "dtype": "bf16", "shape": [ROWS, ROWS]}
         },
         "modules": {},
         "ops": {"gemm": {
@@ -35,7 +38,7 @@ fn runtime() -> Runtime {
             "impl": {"launches": [{"entry": "extern:cublaslt_bf16_tn"}]}
         }},
         "programs": {"never": {"calls": [{"op": "gemm", "args": [
-            {"buf": "a"}, {"buf": "b"}, {"buf": "out"}, {"i32": 5}, {"i32": 5}, {"i32": cols}
+            {"buf": "a"}, {"buf": "b"}, {"buf": "out"}, {"i32": ROWS}, {"i32": ROWS}, {"i32": cols}
         ]}]}}
     });
     let verified = Verified::from_json(&manifest.to_string()).unwrap();
@@ -145,15 +148,16 @@ fn device_changed_blocks_agree_with_the_host_definition() {
 fn device_logit_rows_agree_with_the_host_definition() {
     let mut rt = runtime();
     let mut rng = Rng(42);
-    let rows = 5;
     for dt in [DType::F32, DType::Bf16] {
         for cols in [1usize, 7, 1000, 4096, 129_280] {
             let gauss = |rng: &mut Rng| (0..12).map(|_| rng.below(1000) as f64 / 1000.0).sum::<f64>() - 6.0;
-            let mut va: Vec<f64> = (0..rows * cols).map(|_| gauss(&mut rng) * 4.0).collect();
+            let mut va: Vec<f64> = (0..ROWS * cols).map(|_| gauss(&mut rng) * 4.0).collect();
             // B: A plus a small drift; row 1 a confident swap, row 2 a NaN
             // in B, row 3 one value everywhere on both sides (the argmax
             // and the top set are ties broken by index), row 4 a NaN in A;
-            // row 0 opens with a signed zero on each side.
+            // row 0 opens with a signed zero on each side. Row 1 masks its
+            // tail on both sides, row 5 masks everything on both, row 6 one
+            // slot in A only, row 7 one slot in B only.
             let mut vb: Vec<f64> = va.iter().map(|x| x + gauss(&mut rng) * 0.05).collect();
             va[0] = 0.0;
             vb[0] = -0.0;
@@ -166,11 +170,17 @@ fn device_logit_rows_agree_with_the_host_definition() {
                 vb[3 * cols + j] = 1.5;
             }
             va[4 * cols + 3.min(cols - 1)] = f64::NAN;
+            for v in [&mut va, &mut vb] {
+                v[2 * cols - cols / 4..2 * cols].fill(f64::NEG_INFINITY);
+                v[5 * cols..6 * cols].fill(f64::NEG_INFINITY);
+            }
+            va[6 * cols + 3.min(cols - 1)] = f64::NEG_INFINITY;
+            vb[7 * cols + 3.min(cols - 1)] = f64::NEG_INFINITY;
             let (a, b) = (from_f64(dt, &va), from_f64(dt, &vb));
             rt.write_buffer("a", &a).unwrap();
             rt.write_buffer("b", &b).unwrap();
             let got = rt.logits(dt, cols, TOP, At::Buffer("a", 0..a.len()), At::Buffer("b", 0..b.len())).unwrap();
-            assert_eq!(got.len(), rows, "{dt:?} {cols}");
+            assert_eq!(got.len(), ROWS, "{dt:?} {cols}");
             let w = dt.bytes() as usize;
             for (r, l) in got.into_iter().enumerate() {
                 let (lo, hi) = (r * cols * w, (r + 1) * cols * w);
@@ -188,6 +198,9 @@ fn device_logit_rows_agree_with_the_host_definition() {
                     g.margin_a,
                     want.margin_a
                 );
+                // inf agrees with inf below, so which rows are finite is pinned here
+                let finite = [true, true, false, true, false, false, false, false];
+                assert_eq!(want.kl.is_finite(), finite[r], "{dt:?} {cols} row {r}: {}", want.kl);
                 if want.kl.is_finite() {
                     assert!(
                         (g.kl - want.kl).abs() <= 1e-9 * want.kl.abs().max(1.0),

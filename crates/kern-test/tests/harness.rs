@@ -55,6 +55,16 @@ fn a_rounding_change_passes_on_logit_evidence() {
 }
 
 #[test]
+fn vocab_slots_both_sides_mask_leave_the_logit_evidence_standing() {
+    let a = Fixture::default().head("head_pad");
+    let (r, lines) = test(&a, &a.clone().scale("scale_round"), &options()).unwrap();
+    let (code, head) = verdict(&r);
+    assert_eq!((code, head.as_str()), (0, "logit evidence"), "{}", r.summary.verdict.summary);
+    let f = r.summary.noise.as_ref().unwrap().floor.as_ref().unwrap();
+    assert_eq!((f.kl_max, f.flips), (0.0, 0), "{lines:#?}");
+}
+
+#[test]
 fn a_reference_that_is_not_deterministic_judges_b_against_its_own_band() {
     // A is ±3% on every `scale` call, the sign flipping on each repeat of
     // an input; B is the exact op.

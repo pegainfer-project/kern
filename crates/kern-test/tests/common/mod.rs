@@ -462,6 +462,10 @@ impl Rank {
                         row[top1] -= 0.6 * margin;
                         row[top2] += 0.6 * margin;
                     }
+                    // a head wider than the tokenizer masks the slots no token has
+                    if e == "extern:head_pad" {
+                        logits[(r + 1) * VOCAB - 2..(r + 1) * VOCAB].fill(f32::NEG_INFINITY);
+                    }
                 }
                 let last = &logits[(t - 1) * VOCAB..t * VOCAB];
                 let argmax =

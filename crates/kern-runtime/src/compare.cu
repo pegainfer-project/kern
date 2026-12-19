@@ -237,7 +237,8 @@ extern "C" __global__ void logit_rows(const unsigned char* a, const unsigned cha
     double kl = 0.0, ahead = 0.0;
     for (unsigned int j = threadIdx.x; j < cols; j += blockDim.x) {
         double x = value(kind, ra + (unsigned long long)j * w), y = value(kind, rb + (unsigned long long)j * w);
-        kl += exp(x - la) * ((x - la) - (y - lb));
+        double p = x - la, q = y - lb;
+        kl += p == q ? 0.0 : exp(p) * (p - q);
         Best c; c.key = total_key(y); c.idx = j;
         ahead += better(c, a_in_b) ? 1.0 : 0.0;
     }

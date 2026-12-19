@@ -4,7 +4,7 @@
 
 use kern_manifest::types::DType;
 use kern_manifest::values::{from_f64, to_f64};
-use kern_test::compare::{changed_blocks, coalesce, compare, logit_stats, outside, Cmp, BLOCK, TOP};
+use kern_test::compare::{changed_blocks, coalesce, compare, logit_stats, outside, Cmp, LogitStats, BLOCK, TOP};
 use kern_test::workload::Rng;
 
 const FLOATS: [DType; 4] = [DType::Bf16, DType::F16, DType::F32, DType::Fp8E4m3];
@@ -132,6 +132,31 @@ fn logit_stats_know_the_argmax_margin_kl_and_top_overlap() {
     // a NaN on one side is an unbounded move
     let nan = logit_stats(dt, &ra, &row(dt, &[0.5, f64::NAN, -1.0, 1.75]));
     assert!(nan.kl.is_infinite() && nan.cmp.nan_only_one_side == 1);
+}
+
+#[test]
+fn a_slot_both_sides_mask_adds_nothing_to_the_kl_and_a_one_sided_mask_is_unbounded() {
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    for dt in [DType::Bf16, DType::F16, DType::F32] {
+        // two masked slots behind a drifted pair change nothing
+        let (a, b) = ([0.5, 2.0, -1.0, 1.75], [0.5, 1.75, -1.0, 2.0]);
+        let pad = |v: &[f64]| row(dt, &[v, &[-inf, -inf]].concat());
+        let facts = |s: &LogitStats| (s.kl, s.margin_a, s.argmax_a, s.argmax_b, s.rank_in_b);
+        let (bare, masked) = (logit_stats(dt, &row(dt, &a), &row(dt, &b)), logit_stats(dt, &pad(&a), &pad(&b)));
+        assert_eq!(facts(&masked), facts(&bare), "{dt:?}");
+        assert!(bare.kl > 0.0, "{dt:?}: {}", bare.kl);
+        // one slot over every pair of kinds
+        let kl = |a: &[f64], b: &[f64]| logit_stats(dt, &row(dt, a), &row(dt, b)).kl;
+        for x in [1.0, -inf, inf, nan] {
+            for y in [1.0, -inf, inf, nan] {
+                let want = if x == y && x < inf { 0.0 } else { inf };
+                assert_eq!(kl(&[0.5, 2.0, x], &[0.5, 2.0, y]), want, "{dt:?} {x} vs {y}");
+            }
+        }
+        // no distribution on either side is not "moved nothing"; a mass that
+        // underflows to zero still counts against a slot B rules out
+        assert_eq!((kl(&[-inf; 3], &[-inf; 3]), kl(&[0.5, 2.0, -1e4], &[0.5, 2.0, -inf])), (inf, inf), "{dt:?}");
+    }
 }
 
 #[test]
